@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="gemini-neko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#FFFFFF">
+  <title>Robin · Gemini 猫娘本地网关</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- 桌面/浏览器模式顶部导航（Android WebView 内自动隐藏，由原生顶栏接管） -->
+  <header class="web-header" id="webHeader">
+    <div class="web-header-inner">
+      <a class="brand" href="#chat" id="brandLink">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span class="brand-name">Robin</span>
+        <span class="badge-ver" id="navVersion">v1.1.0</span>
+      </a>
+      <nav class="web-tabs" id="tabBar" hidden>
+        <button class="tab-btn active" data-tab="chat" type="button">对话</button>
+        <button class="tab-btn" data-tab="overview" type="button">概览</button>
+        <button class="tab-btn" data-tab="accounts" type="button">账号</button>
+        <button class="tab-btn" data-tab="models" type="button">模型</button>
+        <button class="tab-btn" data-tab="keys" type="button">密钥</button>
+        <button class="tab-btn" data-tab="ops" type="button">运维</button>
+      </nav>
+      <div class="web-actions">
+        <button class="icon-pill" id="btnThemeSwitch" type="button" title="切换主题">🐾</button>
+        <button class="btn-ghost-sm" id="btnLogout" type="button" hidden>退出</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 首次设置密码 / 管理员登录 -->
+  <section class="auth-stage" id="authView" hidden>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <img src="/mascot.png" class="mascot-avatar-lg" alt="Robin">
+        <div>
+          <h1>Robin <span class="sparkle-inline" aria-hidden="true">✦</span></h1>
+          <p class="muted">Gemini 猫娘 · 本地多协议 AI 网关</p>
+        </div>
+      </div>
+
+      <div id="setupBox" hidden>
+        <p class="auth-desc">首次启动请设置管理员密码（至少 6 位），仅用于保护本机管理控制台。</p>
+        <form id="setupForm" class="stack-sm">
+          <div class="field">
+            <label for="setupPassword">管理员密码</label>
+            <input id="setupPassword" type="password" minlength="6" autocomplete="new-password" placeholder="请输入至少 6 位密码" required>
+          </div>
+          <div class="field">
+            <label for="setupConfirm">确认密码</label>
+            <input id="setupConfirm" type="password" minlength="6" autocomplete="new-password" placeholder="请再次输入密码" required>
+          </div>
+          <p class="form-err" id="setupError" hidden></p>
+          <button class="btn-primary btn-full" type="submit">保存密码并进入</button>
+        </form>
+      </div>
+
+      <div id="loginBox" hidden>
+        <form id="loginForm" class="stack-sm">
+          <div class="field">
+            <label for="loginPassword">管理员密码</label>
+            <input id="loginPassword" type="password" autocomplete="current-password" placeholder="请输入管理员密码" required>
+          </div>
+          <p class="form-err" id="loginError" hidden></p>
+          <button class="btn-primary btn-full" type="submit">进入控制台</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- 主内容区 -->
+  <main class="main-wrap" id="appView" hidden>
+
+    <!-- TAB 1: 内置 Gemini 对话 -->
+    <section class="tab-panel active chat-panel" id="tab-chat">
+      <div class="chat-toolbar">
+        <button class="icon-btn" id="btnChatHistory" type="button" title="历史会话">☰</button>
+        <select class="chat-select" id="chatModelSelect" aria-label="选择模型">
+          <option value="gemini-auto">gemini-auto</option>
+          <option value="gemini-neon">gemini-neon</option>
+        </select>
+        <select class="chat-select chat-select-sm" id="chatEffortSelect" aria-label="思考强度">
+          <option value="high">思考:高</option>
+          <option value="low">思考:低</option>
+          <option value="off">思考:关</option>
+        </select>
+        <button class="icon-btn" id="btnChatSystem" type="button" title="人设与提示词">🐾</button>
+        <button class="icon-btn" id="btnChatNew" type="button" title="新建对话">＋</button>
+      </div>
+
+      <div class="chat-scroll" id="chatMessages"></div>
+
+      <div class="chat-composer-wrap">
+        <div class="chat-attach-strip" id="chatAttachStrip" hidden></div>
+        <div class="chat-composer">
+          <input id="chatImageInput" type="file" accept="image/*" multiple hidden>
+          <button class="icon-btn" id="btnChatAttach" type="button" title="添加图片">🖼</button>
+          <textarea id="chatInput" rows="1" placeholder="给 Gemini 发消息..."></textarea>
+          <button class="chat-send-btn" id="btnChatSend" type="button" title="发送">✦</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: 概览 -->
+    <section class="tab-panel" id="tab-overview" hidden>
+      <div class="hero-neko-card">
+        <div class="hero-neko-left">
+          <img src="/mascot.png" class="mascot-avatar-md" alt="Robin">
+          <div>
+            <div class="hero-title-row">
+              <h2>Robin · Gemini 网关</h2>
+              <span class="chip chip-ok" id="heroStamp">待命中</span>
+            </div>
+            <p class="sub-meta">
+              <span id="ovListen">127.0.0.1:8787</span> · 已运行 <span id="ovUptime">0秒</span> · 启动于 <span id="ovStartedAt">-</span>
+            </p>
+            <div class="lan-banner" id="lanBanner" hidden></div>
+          </div>
+        </div>
+        <div class="hero-neko-actions">
+          <button class="btn-outline-sm" id="btnEditListenAddr" type="button" hidden>✎ 改地址</button>
+          <button class="btn-outline-sm" id="btnOverviewRefresh" type="button">🐾 刷新</button>
+          <button class="btn-primary-sm" id="btnOverviewGoOAuth" type="button">✦ 添加账号</button>
+        </div>
+        <svg class="hero-watermark" viewBox="0 0 64 64" aria-hidden="true">
+          <ellipse cx="18" cy="27" rx="4.5" ry="6" fill="currentColor" opacity="0.16"/>
+          <ellipse cx="28" cy="17" rx="4.8" ry="6.5" fill="currentColor" opacity="0.16"/>
+          <ellipse cx="40" cy="17" rx="4.8" ry="6.5" fill="currentColor" opacity="0.16"/>
+          <ellipse cx="50" cy="27" rx="4.5" ry="6" fill="currentColor" opacity="0.16"/>
+          <path d="M34,30 C25,30 18,37 18,45 C18,51 22.5,54 27.5,54 C30.5,54 32,53 34,53 C36,53 37.5,54 40.5,54 C45.5,54 50,51 50,45 C50,37 43,30 34,30 Z" fill="currentColor" opacity="0.16"/>
+        </svg>
+      </div>
+
+      <div class="stat-grid">
+        <div class="stat-card">
+          <div class="stat-label">就绪账号</div>
+          <div class="stat-val" id="ovReadyRatio">0 / 0</div>
+          <div class="progress-track"><div class="progress-fill" id="ovHealthBar" style="width:0%"></div></div>
+          <div class="stat-sub">剩余额度均值 <span id="ovHealthPct">0%</span></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">今日 / 累计请求</div>
+          <div class="stat-val"><span id="ovTodayRequests">0</span> <small class="muted">/ <span id="ovTotalRequests">0</span></small></div>
+          <div class="progress-track"><div class="progress-fill accent2" id="ovConcBar" style="width:0%"></div></div>
+          <div class="stat-sub">并发 <span id="ovConcText">0 / 12</span> · 排队 <span id="ovQueueSub">0</span></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">可用模型 / 密钥</div>
+          <div class="stat-val"><span id="ovModels">0</span> <small class="muted">模型</small></div>
+          <div class="stat-sub" id="ovAuthState">密钥未开启</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">出站链路 / 缓存</div>
+          <div class="stat-val stat-val-sm" id="ovProxy">直连</div>
+          <div class="stat-sub" id="ovCache">前缀缓存已开启</div>
+        </div>
+      </div>
+
+      <div class="card" id="trafficLogCard">
+        <div class="card-head">
+          <h3><span class="paw-badge" aria-hidden="true">🐾</span> 本地请求 / 响应日志与缓存回放</h3>
+          <button class="btn-primary-sm" id="btnPinLatestResp" type="button">🐾 用最近响应作为下次回复</button>
+        </div>
+
+        <div class="replay-banner" id="replayPinnedBanner" hidden>
+          <div class="replay-banner-text" id="replayPinnedText">✦ 已指定缓存回复（下次请求不调用 Gemini）</div>
+          <button class="btn-outline-sm" id="btnClearPinned" type="button">取消</button>
+        </div>
+
+        <div class="replay-toggles">
+          <label class="inline-check"><input id="chkAutoRecover" type="checkbox" checked> 酒馆断连自动兜底</label>
+          <label class="inline-check"><input id="chkReplaySame" type="checkbox"> 同请求自动用缓存回复</label>
+        </div>
+
+        <div class="storage-grid">
+          <div class="storage-box">
+            <div class="storage-top">
+              <span>请求日志 (<strong id="reqLogCount">0</strong> 条)</span>
+              <span id="reqLogSize">0 / 2000 MB</span>
+            </div>
+            <div class="progress-track"><div class="progress-fill accent2" id="reqLogBar" style="width:0%"></div></div>
+            <button class="btn-danger-sm btn-full" id="btnClearReqLogs" type="button">清空请求日志</button>
+          </div>
+          <div class="storage-box">
+            <div class="storage-top">
+              <span>调用响应日志 (<strong id="respLogCount">0</strong> 条)</span>
+              <span id="respLogSize">0 / 2000 MB</span>
+            </div>
+            <div class="progress-track"><div class="progress-fill" id="respLogBar" style="width:0%"></div></div>
+            <button class="btn-danger-sm btn-full" id="btnClearRespLogs" type="button">清空响应日志</button>
+          </div>
+        </div>
+
+        <div class="traffic-toolbar">
+          <div class="seg-switch" role="tablist">
+            <button class="seg-btn active" data-traffic-tab="responses" id="btnTrafficResp" type="button">调用响应日志</button>
+            <button class="seg-btn" data-traffic-tab="requests" id="btnTrafficReq" type="button">请求日志</button>
+          </div>
+          <button class="btn-outline-sm" id="btnRefreshTraffic" type="button">刷新</button>
+        </div>
+        <input id="trafficSearchInput" class="search-input" type="search" placeholder="搜索模型、接口或内容预览...">
+        <div class="traffic-list" id="trafficList"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>配额与异常监控</h3>
+          <div class="chip-group">
+            <span class="chip">停用 <strong id="ovDisabledCount">0</strong></span>
+            <span class="chip chip-warn">需重登 <strong id="ovReconnectCount">0</strong></span>
+            <span class="chip chip-err">错误 <strong id="ovErrCnt">0</strong></span>
+            <span class="chip chip-warn">警告 <strong id="ovWarnCnt">0</strong></span>
+          </div>
+        </div>
+        <div class="event-list" id="quotaEventList"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: 账号管理 -->
+    <section class="tab-panel" id="tab-accounts" hidden>
+      <div class="page-head">
+        <div>
+          <h2>Google 账号池</h2>
+          <p class="sub-meta">多账号轮询调度、配额探测与会话粘性</p>
+        </div>
+        <div class="head-actions">
+          <button class="btn-outline-sm" id="btnRefreshAllAccounts" type="button">刷新全部</button>
+          <button class="btn-primary-sm" id="btnStartOAuthMain" type="button">+ Google 授权</button>
+        </div>
+      </div>
+
+      <div class="empty-card" id="emptyAccounts" hidden>
+        <div class="empty-paw" aria-hidden="true">🐾</div>
+        <div class="empty-title">账号池还是空的喵~</div>
+        <p class="muted">点击右上角「+ Google 授权」登录 Google 账号后即可启用对话与 API 代理。</p>
+        <button class="btn-primary" id="btnNewOAuthPanel" type="button">✦ 立即添加账号</button>
+      </div>
+
+      <div class="account-list" id="accountGrid"></div>
+    </section>
+
+    <!-- TAB 4: 模型列表 -->
+    <section class="tab-panel" id="tab-models" hidden>
+      <div class="page-head">
+        <div>
+          <h2>模型目录</h2>
+          <p class="sub-meta">按当前有效账号订阅等级动态生成</p>
+        </div>
+        <div class="head-actions">
+          <button class="btn-outline-sm" id="btnRefreshModels" type="button">探测刷新</button>
+        </div>
+      </div>
+
+      <div class="empty-card" id="emptyModels" hidden>
+        <div class="empty-paw" aria-hidden="true">✦</div>
+        <div class="empty-title">暂无可用模型</div>
+        <p class="muted">请先在「账号」页添加并启用至少一个有效的 Google 账号。</p>
+        <button class="btn-primary" id="btnModelsGoAccounts" type="button">前往账号管理</button>
+      </div>
+
+      <div class="model-list" id="modelGrid"></div>
+
+      <div class="card" id="aliasPanel" hidden>
+        <div class="card-head">
+          <h3>自定义模型别名</h3>
+        </div>
+        <div class="alias-form">
+          <input id="aliasFromInput" type="text" placeholder="客户端请求名（如 gpt-4o）">
+          <select id="aliasToSelect"></select>
+          <button class="btn-primary-sm" id="btnAddAlias" type="button">添加别名</button>
+        </div>
+        <div class="alias-list" id="aliasList"></div>
+      </div>
+    </section>
+
+    <!-- TAB 5: 运维中心（API 密钥 / 系统设置 / 运行日志） -->
+    <section class="tab-panel" id="tab-ops" hidden>
+      <div class="page-head">
+        <div>
+          <h2>运维中心</h2>
+          <p class="sub-meta">密钥管理、代理调优、日志与本地保活</p>
+        </div>
+        <div class="seg-switch" role="tablist">
+          <button class="seg-btn active" data-ops="keys" id="btnOpsKeys" type="button">API 密钥</button>
+          <button class="seg-btn" data-ops="settings" id="btnOpsSettings" type="button">系统设置</button>
+          <button class="seg-btn" data-ops="logs" id="btnOpsLogs" type="button">运行日志</button>
+        </div>
+      </div>
+
+      <!-- 子视图 A: API 密钥 -->
+      <div id="opsKeysPane">
+        <div class="card">
+          <div class="create-key-row">
+            <input id="newKeyName" type="text" placeholder="密钥备注（如 SillyTavern / Cherry）">
+            <button class="btn-primary-sm" id="btnCreateKey" type="button">签发密钥</button>
+          </div>
+        </div>
+        <div class="key-list" id="keysList"></div>
+      </div>
+
+      <!-- 子视图 B: 系统设置 -->
+      <div id="opsSettingsPane" hidden>
+        <div class="card" id="androidControlCard" hidden>
+          <div class="card-head">
+            <h3>Android 本地网关</h3>
+            <span class="chip chip-ok" id="androidNetBadge">127.0.0.1:8787</span>
+          </div>
+          <p class="muted small-note" id="androidInfoLine">端口、局域网共享与崩溃自启由原生服务托管。</p>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="androidHostInput">监听地址 (Host)</label>
+              <input id="androidHostInput" type="text" placeholder="127.0.0.1 或 0.0.0.0">
+            </div>
+            <div class="field">
+              <label for="androidPortInput">监听端口 (Port)</label>
+              <input id="androidPortInput" type="number" min="1024" max="65535" placeholder="8787">
+            </div>
+          </div>
+          <div class="btn-wrap" style="margin-bottom:10px">
+            <button class="btn-outline-sm" data-host-preset="127.0.0.1" type="button">127.0.0.1 (本机)</button>
+            <button class="btn-outline-sm" data-host-preset="0.0.0.0" type="button">0.0.0.0 (局域网)</button>
+            <button class="btn-outline-sm" id="btnAndroidLanPreset" type="button" hidden></button>
+            <button class="btn-primary-sm" id="btnSaveAndroidAddr" type="button">保存地址并重启</button>
+          </div>
+          <div class="btn-wrap">
+            <button class="btn-outline-sm" id="btnAndroidConfig" type="button">高级保活设置</button>
+            <button class="btn-outline-sm" id="btnAndroidBattery" type="button">忽略电池优化</button>
+            <button class="btn-outline-sm" id="btnAndroidRestart" type="button">重启核心</button>
+            <button class="btn-outline-sm" id="btnAndroidTheme" type="button">切换主题</button>
+            <button class="btn-danger-sm" id="btnAndroidLogout" type="button">锁定控制台</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>出站代理与连通性</h3>
+          </div>
+          <div class="field">
+            <label for="setProxy">出站代理 URL（留空则自动跟随 VPN / 环境变量）</label>
+            <input id="setProxy" type="text" placeholder="例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891">
+          </div>
+          <div class="row-gap">
+            <button class="btn-outline-sm" id="btnTestProxy" type="button">测试 Google 连通性</button>
+            <span class="muted small-note" id="proxyTestResult"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>调度与性能参数</h3>
+          </div>
+          <label class="switch-row">
+            <span>启用多轮对话前缀缓存（省流加速）</span>
+            <input id="setPrefixCache" type="checkbox">
+          </label>
+          <p class="muted small-note" id="cacheStatsNote">命中 0 次</p>
+
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="setMaxConc">最大并发数</label>
+              <input id="setMaxConc" type="number" min="1" max="128">
+            </div>
+            <div class="field">
+              <label for="setQueueWait">排队超时 (ms)</label>
+              <input id="setQueueWait" type="number" min="0" max="60000">
+            </div>
+            <div class="field">
+              <label for="setQueuePending">最大排队数</label>
+              <input id="setQueuePending" type="number" min="0" max="512">
+            </div>
+            <div class="field">
+              <label for="setBackoff">瞬时限流退避次数</label>
+              <input id="setBackoff" type="number" min="0" max="5">
+            </div>
+            <div class="field">
+              <label for="setMaxImages">单轮最大图片数</label>
+              <input id="setMaxImages" type="number" min="1" max="256">
+            </div>
+            <div class="field">
+              <label for="setLogLevel">日志级别</label>
+              <select id="setLogLevel">
+                <option value="debug">debug</option>
+                <option value="info">info</option>
+                <option value="warn">warn</option>
+                <option value="error">error</option>
+              </select>
+            </div>
+          </div>
+
+          <button class="btn-primary btn-full" id="btnSaveSettings" type="button">保存系统设置</button>
+          <p class="save-ok" id="settingsToast" hidden></p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>修改管理员密码</h3>
+          </div>
+          <form id="changePwForm" class="stack-sm">
+            <div class="field">
+              <label for="curPwInput">当前密码</label>
+              <input id="curPwInput" type="password" autocomplete="current-password" required>
+            </div>
+            <div class="field">
+              <label for="newPwInput">新密码（至少 6 位）</label>
+              <input id="newPwInput" type="password" minlength="6" autocomplete="new-password" required>
+            </div>
+            <div class="field">
+              <label for="confirmPwInput">确认新密码</label>
+              <input id="confirmPwInput" type="password" minlength="6" autocomplete="new-password" required>
+            </div>
+            <button class="btn-outline btn-full" type="submit">更新管理员密码</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- 子视图 C: 运行日志 -->
+      <div id="opsLogsPane" hidden>
+        <div class="card">
+          <div class="log-toolbar">
+            <div class="lvl-group">
+              <button class="lvl-btn active" data-level="ALL" type="button">全部</button>
+              <button class="lvl-btn" data-level="INFO" type="button">INFO</button>
+              <button class="lvl-btn" data-level="WARN" type="button">WARN</button>
+              <button class="lvl-btn" data-level="ERROR" type="button">ERROR</button>
+            </div>
+            <div class="log-actions">
+              <label class="inline-check"><input id="logAutoRefresh" type="checkbox" checked> 自动刷新</label>
+              <button class="btn-outline-sm" id="btnRefreshLogs" type="button">刷新</button>
+              <button class="btn-danger-sm" id="btnClearLogs" type="button">清空</button>
+            </div>
+          </div>
+          <input id="logSearchInput" class="search-input" type="search" placeholder="搜索模块或日志内容...">
+          <div class="log-terminal" id="logTerminal"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 本地请求/响应日志详情弹窗 -->
+  <dialog class="sheet-dialog" id="trafficDetailDialog">
+    <div class="sheet-box">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <div>
+          <h3 id="trafficDetailTitle">日志详情</h3>
+          <p class="muted small-note" id="trafficDetailMeta">-</p>
+        </div>
+        <button class="close-x" id="btnCloseTrafficDetail" type="button">×</button>
+      </div>
+      <div class="sheet-body stack-sm">
+        <pre class="test-output" id="trafficDetailBody" style="max-height:52vh;overflow:auto;"></pre>
+        <div class="btn-wrap">
+          <button class="btn-primary-sm" id="btnTrafficDetailPin" type="button" hidden>🐾 设为下次回复（不请求 Gemini）</button>
+          <button class="btn-outline-sm" id="btnTrafficDetailCopy" type="button">复制全文</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 历史会话抽屉 -->
+  <dialog class="sheet-dialog" id="chatHistoryDialog">
+    <div class="sheet-box">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h3>🐾 历史会话</h3>
+        <div class="row-gap">
+          <button class="btn-danger-sm" id="btnClearAllChats" type="button">清空全部</button>
+          <button class="close-x" id="btnCloseHistory" type="button">×</button>
+        </div>
+      </div>
+      <div class="sheet-body stack-sm" id="chatHistoryList"></div>
+    </div>
+  </dialog>
+
+  <!-- 人设与系统提示词弹窗 -->
+  <dialog class="sheet-dialog" id="chatSystemDialog">
+    <div class="sheet-box">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h3>✦ 系统提示词 / 人设</h3>
+        <button class="close-x" id="btnCloseSystemDlg" type="button">×</button>
+      </div>
+      <div class="sheet-body stack-sm">
+        <div class="btn-wrap">
+          <button class="btn-outline-sm" data-sys-preset="" type="button">默认助手</button>
+          <button class="btn-outline-sm" data-sys-preset="你是 Robin，一只聪明可爱的紫蓝星系 Gemini 猫娘 AI 助手，回答清晰准确，偶尔可以带一点俏皮的猫娘语气（如“喵~”），但技术内容务必严谨专业。" type="button">Gemini 猫娘 🐾</button>
+          <button class="btn-outline-sm" data-sys-preset="你是一名资深全栈与系统架构工程师，请用简洁、精确的技术语言解答，优先给出可运行的完整代码示例。" type="button">编程助手</button>
+          <button class="btn-outline-sm" data-sys-preset="你是一名专业中英日翻译官，请保留原文语气与术语准确度，只输出译文与必要的极简注释。" type="button">精准翻译</button>
+        </div>
+        <div class="field">
+          <label for="chatSystemInput">当前会话系统提示词（留空则不使用）</label>
+          <textarea id="chatSystemInput" rows="4" placeholder="输入自定义 System Prompt..."></textarea>
+        </div>
+        <button class="btn-primary btn-full" id="btnSaveChatSystem" type="button">保存提示词</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 账号详情底部抽屉 -->
+  <dialog class="sheet-dialog" id="accountSheetDialog">
+    <div class="sheet-box">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <div>
+          <h3 id="sheetAccEmail">账号详情</h3>
+          <p class="muted small-note" id="sheetAccSub">-</p>
+        </div>
+        <button class="close-x" id="btnCloseAccSheet" type="button">×</button>
+      </div>
+      <div class="sheet-body" id="sheetAccBody">
+        <div class="field-inline">
+          <input id="editLabelInput" type="text" placeholder="账号备注">
+          <button class="btn-outline-sm" id="btnSaveLabel" type="button">保存备注</button>
+        </div>
+        <div class="btn-wrap">
+          <button class="btn-primary-sm" id="btnRefreshAccount" type="button">刷新额度</button>
+          <button class="btn-outline-sm" id="btnAcceptTerms" type="button">确认条款</button>
+          <button class="btn-outline-sm" id="btnToggleEnable" type="button">停用账号</button>
+          <button class="btn-outline-sm" id="btnReconnect" type="button">重新授权</button>
+          <button class="btn-danger-sm" id="btnDeleteAccount" type="button">删除账号</button>
+        </div>
+
+        <div class="sub-section">
+          <h4>配额周期与模型验证</h4>
+          <div id="quotaModalBody"></div>
+        </div>
+
+        <div class="sub-section">
+          <h4>快速对话探测</h4>
+          <div class="field-inline">
+            <select id="testModelSelect">
+              <option value="gemini-auto">gemini-auto</option>
+              <option value="gemini-neon">gemini-neon</option>
+              <option value="gemini-hydrogen">gemini-hydrogen</option>
+              <option value="gemini-flash-lite">gemini-flash-lite</option>
+              <option value="gemini-carbon">gemini-carbon</option>
+            </select>
+            <input id="testPromptInput" type="text" value="Reply with OK." placeholder="测试提示词">
+            <button class="btn-primary-sm" id="btnRunTest" type="button">测试</button>
+          </div>
+          <pre class="test-output" id="testOutput" hidden></pre>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Google OAuth 授权弹窗 -->
+  <dialog class="sheet-dialog" id="oauthTicketDialog">
+    <div class="sheet-box">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h3 id="oauthTicketTitle">Google 账号授权</h3>
+        <button class="close-x" id="btnOAuthDialogX" type="button">×</button>
+      </div>
+      <div class="sheet-body stack-sm">
+        <p class="small-note" id="oauthTicketStatus">正在生成 Google 授权链接...</p>
+        <div class="url-box" id="oauthAuthUrlDisplay">生成中...</div>
+        <div class="btn-wrap">
+          <a class="btn-primary-sm" id="oauthOpenLink" href="#" target="_blank" rel="noopener">打开授权页 ↗</a>
+          <button class="btn-outline-sm" id="btnCopyOAuthUrl" type="button">复制链接</button>
+        </div>
+        <label class="inline-check">
+          <input id="oauthAcceptTermsCheck" type="checkbox" checked> 自动确认 Robin 服务条款
+        </label>
+        <div class="field">
+          <label for="oauthCallbackInput">步骤 2：粘贴浏览器回调 URL（以 http://127.0.0.1 开头）</label>
+          <input id="oauthCallbackInput" type="url" placeholder="粘贴完整回调 URL">
+        </div>
+        <p class="form-err" id="oauthCallbackErr" hidden></p>
+        <button class="btn-primary btn-full" id="btnPasteAndSubmitOAuth" type="button" hidden>📋 从剪贴板粘贴并提交</button>
+        <div class="row-gap">
+          <button class="btn-outline btn-flex" id="btnSubmitCallback" type="button">提交回调完成授权</button>
+          <button class="btn-ghost-sm" id="btnCancelOAuth" type="button">取消</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 新建 API Key 展示弹窗 -->
+  <dialog class="sheet-dialog" id="keyTicketDialog">
+    <div class="sheet-box">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h3>密钥签发成功</h3>
+        <button class="close-x" id="btnKeyDialogX" type="button">×</button>
+      </div>
+      <div class="sheet-body stack-sm">
+        <p class="small-note" id="keyTicketMeta"></p>
+        <div class="url-box" id="keyTicketValue"></div>
+        <div class="btn-wrap">
+          <button class="btn-primary-sm" id="btnCopyKey" type="button">复制密钥</button>
+          <button class="btn-outline-sm" id="btnCopyKeySnippet" type="button">复制 Claude Code 配置</button>
+          <button class="btn-ghost-sm" id="btnCloseKeyTicket" type="button">完成</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 通用确认 / 输入弹窗 -->
+  <dialog class="sheet-dialog" id="promptDialog">
+    <div class="sheet-box">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h3 id="promptDialogTitle">确认操作</h3>
+        <button class="close-x" id="btnPromptClose" type="button">×</button>
+      </div>
+      <div class="sheet-body stack-sm">
+        <p class="small-note" id="promptDialogMsg"></p>
+        <input id="promptDialogInput" type="text" hidden>
+        <div class="row-gap">
+          <button class="btn-primary btn-flex" id="btnPromptOk" type="button">确认</button>
+          <button class="btn-outline btn-flex" id="btnPromptCancel" type="button">取消</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="toast-banner" id="globalToast" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>
