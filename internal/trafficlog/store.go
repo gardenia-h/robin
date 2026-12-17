@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	// DefaultMaxStoreBytes caps each log stream (requests and responses independently) at 2000 MB.
-	DefaultMaxStoreBytes int64 = 2000 * 1024 * 1024
+	// DefaultMaxStoreBytes caps each log stream (requests and responses independently) at 200 MB.
+	DefaultMaxStoreBytes int64 = 200 * 1024 * 1024
 	// DefaultSegmentBytes rotates each JSONL segment file at 16 MB.
 	DefaultSegmentBytes int64 = 16 * 1024 * 1024
 	// DefaultIndexLimit keeps the most recent 500 summaries in RAM for fast UI listing.

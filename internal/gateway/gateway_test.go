@@ -107,28 +107,22 @@ func TestGatewayEndToEndRoutesAdminAnthropicAndManualOAuth(t *testing.T) {
 		resp.Body.Close()
 	}
 
-	// 2. Auth status reports needs_setup=true; initialize password via /api/console/auth/setup
-	statusResp, _ := http.Get(ts.URL + "/api/console/auth/status")
+	// 2. Auth status auto-issues passwordless session & CSRF token
+	statusResp, err := http.Get(ts.URL + "/api/console/auth/status")
+	if err != nil || statusResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/console/auth/status failed: err=%v resp=%v", err, statusResp)
+	}
 	var stBody struct {
-		NeedsSetup bool `json:"needs_setup"`
+		Authenticated bool   `json:"authenticated"`
+		NeedsSetup    bool   `json:"needs_setup"`
+		CSRFToken     string `json:"csrf_token"`
 	}
 	_ = json.NewDecoder(statusResp.Body).Decode(&stBody)
 	statusResp.Body.Close()
-	if !stBody.NeedsSetup {
-		t.Fatal("expected /api/console/auth/status needs_setup=true")
+	if !stBody.Authenticated || stBody.NeedsSetup || stBody.CSRFToken == "" {
+		t.Fatalf("expected passwordless authenticated status with csrf_token, got %+v", stBody)
 	}
-
-	setupPayload, _ := json.Marshal(map[string]string{"password": "lunar-admin-pass"})
-	setupResp, err := http.Post(ts.URL+"/api/console/auth/setup", "application/json", bytes.NewReader(setupPayload))
-	if err != nil || setupResp.StatusCode != http.StatusOK {
-		t.Fatalf("first-run setup failed: err=%v resp=%v", err, setupResp)
-	}
-	var setupData struct {
-		CSRFToken string `json:"csrf_token"`
-	}
-	_ = json.NewDecoder(setupResp.Body).Decode(&setupData)
-	setupResp.Body.Close()
-	cookies := setupResp.Cookies()
+	cookies := statusResp.Cookies()
 
 	adminDo := func(method, path string, body any) *http.Response {
 		var r io.Reader
@@ -141,7 +135,7 @@ func TestGatewayEndToEndRoutesAdminAnthropicAndManualOAuth(t *testing.T) {
 			req.AddCookie(c)
 		}
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-CSRF-Token", setupData.CSRFToken)
+		req.Header.Set("X-CSRF-Token", stBody.CSRFToken)
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatalf("admin %s %s failed: %v", method, path, err)
@@ -479,14 +473,14 @@ func TestConsoleChatRequiresAuthAndCSRF(t *testing.T) {
 		t.Fatalf("expected 401 without session, got %d", rec1.Code)
 	}
 
-	// 2. Login to get session cookie, then call without CSRF -> 403
-	loginReq := httptest.NewRequest(http.MethodPost, "/api/console/auth/login", strings.NewReader(`{"password":"testpass"}`))
-	loginRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(loginRec, loginReq)
-	if loginRec.Code != http.StatusOK {
-		t.Fatalf("login failed: %d", loginRec.Code)
+	// 2. Fetch passwordless session cookie from /api/console/auth/status, then call without CSRF -> 403
+	statusReq := httptest.NewRequest(http.MethodGet, "/api/console/auth/status", nil)
+	statusRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(statusRec, statusReq)
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("auth status failed: %d", statusRec.Code)
 	}
-	cookies := loginRec.Result().Cookies()
+	cookies := statusRec.Result().Cookies()
 	if len(cookies) == 0 {
 		t.Fatal("expected session cookie")
 	}

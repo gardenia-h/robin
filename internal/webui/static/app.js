@@ -206,7 +206,7 @@
       csrfToken = data.csrf_token;
     }
     if (!res.ok) {
-      if (res.status === 403 && data?.error?.code === 'ROBIN_CSRF_MISMATCH' && !_retried) {
+      if ((res.status === 401 || (res.status === 403 && data?.error?.code === 'ROBIN_CSRF_MISMATCH')) && !_retried) {
         if (await syncCSRFToken()) return api(path, opts, true);
       }
       const err = new Error(data?.error?.message || data?.error?.code || `HTTP ${res.status}`);
@@ -276,37 +276,19 @@
   async function checkAuth() {
     try {
       const status = await api('/api/console/auth/status');
-      const verTag = 'v' + (status.version || '1.3.0');
+      const verTag = 'v' + (status.version || '1.3.1');
       $('navVersion').textContent = verTag;
       if ($('setCurrentVersion')) $('setCurrentVersion').textContent = verTag;
-      if (status.authenticated) {
-        csrfToken = status.csrf_token || '';
-        enterConsole();
-      } else {
-        showAuth(Boolean(status.needs_setup));
-      }
+      csrfToken = status.csrf_token || '';
+      await enterConsole();
     } catch {
-      showAuth(false);
+      setTimeout(checkAuth, 800);
     }
   }
 
-  function showAuth(needsSetup) {
-    clearInterval(logTimer);
-    $('authView').hidden = false;
-    $('appView').hidden = true;
-    $('tabBar').hidden = true;
-    $('btnLogout').hidden = true;
-    if ($('navUpdateBadge')) $('navUpdateBadge').hidden = true;
-    if ($('mobileUpdateBanner')) $('mobileUpdateBanner').hidden = true;
-    $('setupBox').hidden = !needsSetup;
-    $('loginBox').hidden = needsSetup;
-  }
-
   async function enterConsole() {
-    $('authView').hidden = true;
     $('appView').hidden = false;
     $('tabBar').hidden = false;
-    $('btnLogout').hidden = false;
     await refreshOverview();
     switchTab(currentTab, true);
     startUptimeTicker();
@@ -319,51 +301,6 @@
     fetchUpdateStatus();
     setTimeout(fetchUpdateStatus, 6500);
   }
-
-  $('setupForm').onsubmit = async (e) => {
-    e.preventDefault();
-    $('setupError').hidden = true;
-    const p1 = $('setupPassword').value;
-    const p2 = $('setupConfirm').value;
-    if (p1 !== p2) {
-      $('setupError').textContent = '两次输入的密码不一致';
-      $('setupError').hidden = false;
-      return;
-    }
-    try {
-      const data = await api('/api/console/auth/setup', { method: 'POST', body: JSON.stringify({ password: p1 }) });
-      csrfToken = data.csrf_token || '';
-      $('setupPassword').value = '';
-      $('setupConfirm').value = '';
-      showToast('管理员密码设置成功');
-      await enterConsole();
-    } catch (err) {
-      $('setupError').textContent = err.message;
-      $('setupError').hidden = false;
-    }
-  };
-
-  $('loginForm').onsubmit = async (e) => {
-    e.preventDefault();
-    $('loginError').hidden = true;
-    try {
-      const data = await api('/api/console/auth/login', { method: 'POST', body: JSON.stringify({ password: $('loginPassword').value }) });
-      csrfToken = data.csrf_token || '';
-      $('loginPassword').value = '';
-      await enterConsole();
-    } catch (err) {
-      $('loginError').textContent = err.message || '密码错误';
-      $('loginError').hidden = false;
-    }
-  };
-
-  async function doLogout() {
-    try { await api('/api/console/auth/logout', { method: 'POST' }); } catch {}
-    csrfToken = '';
-    showAuth(false);
-  }
-  $('btnLogout').onclick = doLogout;
-  $('btnAndroidLogout').onclick = doLogout;
 
   async function refreshOverview() {
     try {
@@ -786,7 +723,7 @@
 
     try {
       let res = await doFetch();
-      if (res.status === 403 && await syncCSRFToken()) {
+      if ((res.status === 401 || res.status === 403) && await syncCSRFToken()) {
         res = await doFetch();
       }
       if (!res.ok) {
@@ -1052,7 +989,7 @@
     }
   }
 
-  // ==================== Local Traffic Logs (2000MB) & Cached Replay ====================
+  // ==================== Local Traffic Logs (200MB) & Cached Replay ====================
 
   function fmtMB(bytes) {
     const mb = Number(bytes || 0) / (1024 * 1024);
@@ -1062,8 +999,8 @@
 
   function renderTrafficStats(st) {
     if (!st) return;
-    const maxReqMB = Math.round((st.requests_max_bytes || (2000 * 1024 * 1024)) / (1024 * 1024));
-    const maxRespMB = Math.round((st.responses_max_bytes || (2000 * 1024 * 1024)) / (1024 * 1024));
+    const maxReqMB = Math.round((st.requests_max_bytes || (200 * 1024 * 1024)) / (1024 * 1024));
+    const maxRespMB = Math.round((st.responses_max_bytes || (200 * 1024 * 1024)) / (1024 * 1024));
     $('reqLogCount').textContent = String(st.requests_count || 0);
     $('reqLogSize').textContent = `${fmtMB(st.requests_bytes)} / ${maxReqMB} MB`;
     $('reqLogBar').style.width = `${Math.min(100, ((st.requests_bytes || 0) / (st.requests_max_bytes || 1)) * 100)}%`;
@@ -2044,21 +1981,6 @@
       const res = await api('/api/console/proxy/test', { method: 'POST', body: JSON.stringify({ proxy_url: $('setProxy').value.trim() }) });
       resEl.textContent = res.ok ? `✓ 连通正常 (${res.http_status} · ${res.latency_ms}ms)` : `✗ 失败 (${res.latency_ms}ms): ${res.error}`;
     } catch (err) { resEl.textContent = '✗ 异常: ' + err.message; }
-  };
-
-  $('changePwForm').onsubmit = async (e) => {
-    e.preventDefault();
-    const cur = $('curPwInput').value;
-    const np = $('newPwInput').value;
-    const cf = $('confirmPwInput').value;
-    if (np !== cf) { showToast('两次新密码不一致'); return; }
-    try {
-      await api('/api/console/auth/password', { method: 'POST', body: JSON.stringify({ current_password: cur, new_password: np }) });
-      $('curPwInput').value = '';
-      $('newPwInput').value = '';
-      $('confirmPwInput').value = '';
-      showToast('管理员密码已更新');
-    } catch (err) { showToast('修改失败: ' + err.message); }
   };
 
   async function startOAuthFlow(targetAccountId = '') {

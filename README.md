@@ -5,7 +5,7 @@
 > **⚠️ 重要合规提示**：本项目仅限个人学习与技术研究使用，严禁用于任何商业售卖、API 转售、有偿代搭、代充代刷、公开/收费共享池或任何违反上游平台服务条款与法律法规的用途。下载、编译或使用本项目即表示您已阅读并同意文末[免责声明](#免责声明)。
 
 - **上游原作者**：`VILK`（[Robin2API](https://github.com/VVVVVVVILK/Robin2API)）
-- **当前版本**：`v1.3.0`（Android `versionCode 8`，`arm64-v8a`）
+- **当前版本**：`v1.3.1`（Android `versionCode 9`，`arm64-v8a`）
 - **许可证**：[MIT License](LICENSE)（Copyright © 2026 VILK）
 - **技术栈**：Go 1.24+ 纯标准库（零第三方运行时依赖，不启用 CGO，`go:embed` 单文件内嵌控制台）+ 零 AndroidX 轻量原生 Android Shell（`minSdk 26` / `targetSdk 34`）
 
@@ -28,8 +28,10 @@
   - 默认启用紫蓝白「Gemini 猫娘（`gemini-neko`）」主题，并保留「猫娘夜色（`neko-night`）」「薰衣草薄雾（`lavender-mist`）」等主题切换。
 - **运行中本地网关地址自定义**
   - 支持直接在顶部状态栏、概览页或运维设置中修改本地监听 `Host` 与 `Port`（如 `127.0.0.1`、`0.0.0.0` 局域网共享或自定义端口），保存后自动重启生效。
+- **免密直达控制台**
+  - 移除首次启动设密与登录拦截，打开应用或 Web 控制台即可直接使用（仍保留 `SameSite=Strict` 会话 Cookie 与 `X-CSRF-Token` 跨站防护）。
 - **本地请求/响应独立日志与离线缓存重放（`internal/trafficlog`）**
-  - 在「概览」页提供本地请求日志与调用响应日志管理，采用分段 JSONL 分别落盘存储于 `<dataDir>/traffic_logs/{requests,responses}/`，**各自独立上限 2000 MB**（超出自动淘汰最旧分段），支持各自一键清空。
+  - 在「概览」页提供本地请求日志与调用响应日志管理，采用分段 JSONL 分别落盘存储于 `<dataDir>/traffic_logs/{requests,responses}/`，**各自独立上限 200 MB**（超出自动淘汰最旧分段），支持各自一键清空。
   - 对外部 `/v1/*` 调用使用独立 3 分钟后台上下文：当酒馆（SillyTavern）等客户端因网络波动中途断开时，后台仍继续接收并保存完整 Gemini 回复。
   - 支持将本地缓存的响应设为**下次直接回复**，或自动/按同请求匹配进行本地缓存重放（响应头附带 `X-Robin-Local-Replay`），无需重新请求上游 Gemini。
 
@@ -70,8 +72,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build-android.ps1
 脚本会自动完成：
 1. 交叉编译 Go 核心为 `android/app/src/main/jniLibs/arm64-v8a/librobin.so`（启用 `-tags robin_android`）；
 2. 若本地不存在 `android/keystore/robin-release.jks`，则自动生成发布签名密钥库（可通过环境变量 `ROBIN_KS_PASS`、`ROBIN_KEY_ALIAS`、`ROBIN_KEY_PASS` 自定义）；
-3. 调用 Gradle 执行 `:app:assembleRelease`；
-4. 输出已签名安装包到 `dist/Robin-v1.3.0-arm64.apk` 与 `dist/Robin.apk`。
+3. 支持通过临时环境变量 `ROBIN_EMBED_OAUTH_CLIENT_ID` 与 `ROBIN_EMBED_OAUTH_CLIENT_SECRET` 在编译期通过 `-ldflags -X` 注入 OAuth 凭据（无需写入源码）；
+4. 调用 Gradle 执行 `:app:assembleRelease`；
+5. 输出已签名安装包到 `dist/Robin-v1.3.1-arm64.apk`（若设置 `ROBIN_APK_SUFFIX` 则附加后缀）与 `dist/Robin.apk`。
 
 ### 方式二：跨平台手动分步构建
 

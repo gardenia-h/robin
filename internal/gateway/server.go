@@ -20,7 +20,7 @@ import (
 )
 
 // Version 为 Robin 当前发布版本号。
-const Version = "1.3.0"
+const Version = "1.3.1"
 
 // Server 统一提供 OpenAI、Responses、Anthropic Messages、MCP、管理台 API 与内嵌网页端。
 type Server struct {

@@ -70,10 +70,18 @@ $jniDir = Join-Path $root 'android\app\src\main\jniLibs\arm64-v8a'
 New-Item -ItemType Directory -Force -Path $jniDir | Out-Null
 $soPath = Join-Path $jniDir 'librobin.so'
 
+$ldflags = '-s -w'
+if ($env:ROBIN_EMBED_OAUTH_CLIENT_ID) {
+  $ldflags += " -X github.com/vilk/robin2api/internal/oauth.DefaultClientID=$($env:ROBIN_EMBED_OAUTH_CLIENT_ID)"
+}
+if ($env:ROBIN_EMBED_OAUTH_CLIENT_SECRET) {
+  $ldflags += " -X github.com/vilk/robin2api/internal/oauth.DefaultClientSecret=$($env:ROBIN_EMBED_OAUTH_CLIENT_SECRET)"
+}
+
 $env:GOOS = 'linux'
 $env:GOARCH = 'arm64'
 $env:CGO_ENABLED = '0'
-& $go build -tags robin_android -trimpath -ldflags="-s -w" -o $soPath .\cmd\robin2api
+& $go build -tags robin_android -trimpath -ldflags $ldflags -o $soPath .\cmd\robin2api
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED -ErrorAction SilentlyContinue
 
@@ -97,6 +105,7 @@ Write-Output '=== [4/4] Copying APK to dist\ ==='
 $distDir = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 $builtApk = Join-Path $root 'android\app\build\outputs\apk\release\app-release.apk'
-Copy-Item $builtApk (Join-Path $distDir 'Robin-v1.3.0-arm64.apk') -Force
+$apkName = if ($env:ROBIN_APK_SUFFIX) { "Robin-v1.3.1-$($env:ROBIN_APK_SUFFIX)-arm64.apk" } else { 'Robin-v1.3.1-arm64.apk' }
+Copy-Item $builtApk (Join-Path $distDir $apkName) -Force
 Copy-Item $builtApk (Join-Path $distDir 'Robin.apk') -Force
 Get-ChildItem $distDir | Select-Object Name, Length

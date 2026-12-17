@@ -139,15 +139,16 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) handleAdminAuthStatus(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.getSession(r)
-	resp := map[string]any{
-		"authenticated": ok,
-		"needs_setup":   s.Engine.Store.NeedsSetup(),
+	if !ok {
+		sess = s.issueSession(w)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authenticated": true,
+		"needs_setup":   false,
+		"password_free": true,
+		"csrf_token":    sess.CSRFToken,
 		"version":       Version,
-	}
-	if ok {
-		resp["csrf_token"] = sess.CSRFToken
-	}
-	writeJSON(w, http.StatusOK, resp)
+	})
 }
 
 // handleAdminSetup handles first-run Web Admin Console password initialization.
