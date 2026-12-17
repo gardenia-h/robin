@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/vilk/robin2api/internal/engine"
+	"github.com/vilk/robin2api/internal/oauth"
 	"github.com/vilk/robin2api/internal/proxy"
 	"github.com/vilk/robin2api/internal/store"
 	"github.com/vilk/robin2api/internal/trafficlog"
@@ -234,8 +235,8 @@ func TestGatewayEndToEndRoutesAdminAnthropicAndManualOAuth(t *testing.T) {
 	}
 	_ = json.NewDecoder(liveModelsResp.Body).Decode(&liveModelsBody)
 	liveModelsResp.Body.Close()
-	if len(liveModelsBody.Data) != 5 {
-		t.Fatalf("expected 5 live models for Pro account, got %d: %+v", len(liveModelsBody.Data), liveModelsBody.Data)
+	if len(liveModelsBody.Data) != 4 {
+		t.Fatalf("expected 4 live models for Pro account (excluding Ultra-only gemini-carbon), got %d: %+v", len(liveModelsBody.Data), liveModelsBody.Data)
 	}
 
 	refreshModelsResp := adminDo(http.MethodPost, "/api/console/models/refresh", nil)
@@ -395,6 +396,70 @@ func TestGatewayEndToEndRoutesAdminAnthropicAndManualOAuth(t *testing.T) {
 		t.Fatalf("expected live request counters >= 5, got today=%d total=%d", ovFinal.TodayRequests, ovFinal.TotalRequests)
 	}
 
+	// 10. 验证 /api/admin/update 与 /api/admin/update/check 需要管理员鉴权并返回有效 JSON
+	unauthUpd, err := http.Get(ts.URL + "/api/admin/update")
+	if err != nil || unauthUpd.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated /api/admin/update, got err=%v resp=%v", err, unauthUpd)
+	}
+	unauthUpd.Body.Close()
+
+	updGet := adminDo(http.MethodGet, "/api/admin/update", nil)
+	if updGet.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/admin/update expected 200, got %d", updGet.StatusCode)
+	}
+	var updBody struct {
+		CurrentVersion string `json:"current_version"`
+		LatestVersion  string `json:"latest_version"`
+	}
+	_ = json.NewDecoder(updGet.Body).Decode(&updBody)
+	updGet.Body.Close()
+	if updBody.CurrentVersion != "v"+Version {
+		t.Fatalf("expected current_version=v%s, got %+v", Version, updBody)
+	}
+
+	// 11. 验证 /api/admin/usage 统计与清空接口（需要管理员鉴权）
+	unauthUsage, err := http.Get(ts.URL + "/api/admin/usage?days=7")
+	if err != nil || unauthUsage.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated /api/admin/usage, got err=%v resp=%v", err, unauthUsage)
+	}
+	unauthUsage.Body.Close()
+
+	usageGet := adminDo(http.MethodGet, "/api/admin/usage?days=7", nil)
+	if usageGet.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/admin/usage expected 200, got %d", usageGet.StatusCode)
+	}
+	var usageRep struct {
+		Days   int `json:"days"`
+		Totals struct {
+			Requests    int64 `json:"requests"`
+			TotalTokens int64 `json:"total_tokens"`
+		} `json:"totals"`
+		Recent []any `json:"recent"`
+	}
+	_ = json.NewDecoder(usageGet.Body).Decode(&usageRep)
+	usageGet.Body.Close()
+	if usageRep.Days != 7 || usageRep.Totals.Requests < 4 || usageRep.Totals.TotalTokens <= 0 || len(usageRep.Recent) < 4 {
+		t.Fatalf("expected recorded usage across OpenAI/Responses/Anthropic calls, got %+v", usageRep)
+	}
+
+	clrResp := adminDo(http.MethodPost, "/api/admin/usage/clear", nil)
+	if clrResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/admin/usage/clear expected 200, got %d", clrResp.StatusCode)
+	}
+	clrResp.Body.Close()
+
+	usageAfter := adminDo(http.MethodGet, "/api/admin/usage?days=7", nil)
+	var afterRep struct {
+		Totals struct {
+			Requests int64 `json:"requests"`
+		} `json:"totals"`
+	}
+	_ = json.NewDecoder(usageAfter.Body).Decode(&afterRep)
+	usageAfter.Body.Close()
+	if afterRep.Totals.Requests != 0 {
+		t.Fatalf("expected 0 requests after clear, got %d", afterRep.Totals.Requests)
+	}
+
 	_ = time.Second
 }
 
@@ -502,5 +567,292 @@ func TestLocalTrafficReplaySkipsUpstreamGemini(t *testing.T) {
 	}
 	if upstreamHits != 0 {
 		t.Fatalf("expected 0 upstream Gemini hits during SSE replay, got %d", upstreamHits)
+	}
+}
+
+func extractWireModeAndThinking(t *testing.T, body []byte) (hasMode bool, mode uint64, hasThink bool, think uint64, smart uint64) {
+	t.Helper()
+	dec := wire.NewStreamFrameDecoder(wire.MaxMessageBytes)
+	frames, err := dec.Feed(body)
+	if err != nil || len(frames) == 0 {
+		t.Fatalf("failed to decode outbound gRPC frames: err=%v len=%d", err, len(frames))
+	}
+	outer, err := wire.Parse(frames[0])
+	if err != nil {
+		t.Fatalf("parse frame1 outer: %v", err)
+	}
+	f1000, _ := wire.FindOne(outer, 1000, wire.WireBytes)
+	if f1000 == nil {
+		t.Fatal("missing field 1000 in frame1")
+	}
+	initFields, _ := wire.Parse(f1000.Payload)
+	f1001, _ := wire.FindOne(initFields, 1001, wire.WireBytes)
+	if f1001 == nil {
+		t.Fatal("missing field 1001 in initFields")
+	}
+	wrap1001, _ := wire.Parse(f1001.Payload)
+	tplField, _ := wire.FindOne(wrap1001, 1, wire.WireBytes)
+	if tplField == nil {
+		t.Fatal("missing template field 1")
+	}
+	tpl, _ := wire.Parse(tplField.Payload)
+	if m, _ := wire.FindOne(tpl, 47, wire.WireVarint); m != nil {
+		hasMode = true
+		mode, _ = wire.ScalarUint64(m)
+	}
+	if th, _ := wire.FindOne(tpl, 48, wire.WireVarint); th != nil {
+		hasThink = true
+		think, _ = wire.ScalarUint64(th)
+	}
+	if sm, _ := wire.FindOne(tpl, 56, wire.WireVarint); sm != nil {
+		smart, _ = wire.ScalarUint64(sm)
+	}
+	return
+}
+
+func TestModelEffortsStrictTierVisibilityAndWireFields(t *testing.T) {
+	var upstreamHits int
+	var lastWireBody []byte
+	mockUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != wire.RPCProcessQuery {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		upstreamHits++
+		lastWireBody, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/grpc")
+		w.Header().Set("Grpc-Status", "0")
+		hasMode, mode, _, _, _ := extractWireModeAndThinking(t, lastWireBody)
+		respMode := uint64(3)
+		if hasMode {
+			respMode = mode
+		}
+		modelResp := wire.Concat(
+			wire.FieldString(1, "resp-eff"),
+			wire.FieldBytes(2, wire.FieldString(1, "OK")),
+		)
+		clientResp := wire.Concat(
+			wire.FieldBytes(1, modelResp),
+			wire.FieldBytes(2, wire.Concat(wire.FieldString(1, "conv-eff"), wire.FieldString(2, "req-eff"))),
+			wire.FieldVarint(9, 1),
+			wire.FieldString(30, "Gemini"),
+			wire.FieldVarint(41, respMode),
+			wire.FieldVarint(42, 2),
+		)
+		framed, _ := wire.FrameGRPC(wire.FieldBytes(1003, wire.FieldBytes(1, clientResp)))
+		_, _ = w.Write(framed)
+	}))
+	defer mockUpstream.Close()
+
+	st, err := store.Open(t.TempDir(), "admin123456")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	_, apiKey, err := st.CreateAPIKey("eff-key")
+	if err != nil {
+		t.Fatalf("CreateAPIKey: %v", err)
+	}
+	eng := engine.New(st, proxy.NewDialer(""))
+	eng.HTTPClient = mockUpstream.Client()
+	eng.RobinOrigin = mockUpstream.URL
+	srv := NewServer(eng)
+	defer srv.CloseFlows()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	listModels := func() map[string]struct {
+		DefaultEffort  string
+		UpstreamEffort string
+	} {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/models", nil)
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /v1/models failed: err=%v resp=%v", err, resp)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Data []struct {
+				ID                             string `json:"id"`
+				DefaultReasoningEffort         string `json:"default_reasoning_effort"`
+				UpstreamDefaultReasoningEffort string `json:"upstream_default_reasoning_effort"`
+			} `json:"data"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		m := make(map[string]struct {
+			DefaultEffort  string
+			UpstreamEffort string
+		}, len(out.Data))
+		for _, item := range out.Data {
+			m[item.ID] = struct {
+				DefaultEffort  string
+				UpstreamEffort string
+			}{item.DefaultReasoningEffort, item.UpstreamDefaultReasoningEffort}
+		}
+		return m
+	}
+
+	postJSON := func(path, payload string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+path, strings.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s failed: %v", path, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(raw)
+	}
+
+	for _, tierCase := range []struct {
+		id     string
+		status string
+		tier   string
+	}{
+		{"acc_free", "ok", "free"},
+		{"acc_plus", "ok", "plus"},
+		{"acc_unk", "unqueried", "unknown"},
+	} {
+		for _, a := range st.ListAccounts() {
+			_ = st.DeleteAccount(a.ID)
+		}
+		_, _ = st.UpsertAccount(&store.AccountRecord{
+			ID: tierCase.id, Email: tierCase.id + "@test", Enabled: true, AccessToken: "tok",
+			ExpiresAt:    time.Now().Add(time.Hour).UnixMilli(),
+			Subscription: oauth.SubscriptionInfo{Source: "official", RPC: "GetUserStatus", Status: tierCase.status, Tier: tierCase.tier},
+		})
+		got := listModels()
+		if len(got) != 3 || got["gemini-neon"].UpstreamEffort != "" || got["gemini-carbon"].UpstreamEffort != "" {
+			t.Fatalf("tier=%s expected only 3 models (auto/flash-lite/hydrogen), got %+v", tierCase.tier, got)
+		}
+		if _, ok := got["gemini-auto"]; !ok {
+			t.Fatalf("tier=%s missing gemini-auto", tierCase.tier)
+		}
+		if _, ok := got["gemini-flash-lite"]; !ok {
+			t.Fatalf("tier=%s missing gemini-flash-lite", tierCase.tier)
+		}
+		if _, ok := got["gemini-hydrogen"]; !ok {
+			t.Fatalf("tier=%s missing gemini-hydrogen", tierCase.tier)
+		}
+
+		hitsBefore := upstreamHits
+		code, body := postJSON("/v1/chat/completions", `{"model":"gemini-neon","messages":[{"role":"user","content":"hi"}]}`)
+		if code != http.StatusForbidden || !strings.Contains(body, "无 Pro / Ultra 资格账号") || upstreamHits != hitsBefore {
+			t.Fatalf("tier=%s calling gemini-neon expected 403 without upstream hit, got code=%d body=%s hits=%d", tierCase.tier, code, body, upstreamHits-hitsBefore)
+		}
+	}
+
+	for _, a := range st.ListAccounts() {
+		_ = st.DeleteAccount(a.ID)
+	}
+	_, _ = st.UpsertAccount(&store.AccountRecord{
+		ID: "acc_pro", Email: "pro@test", Enabled: true, AccessToken: "tok",
+		ExpiresAt:    time.Now().Add(time.Hour).UnixMilli(),
+		Subscription: oauth.SubscriptionInfo{Source: "official", RPC: "GetUserStatus", Status: "ok", Tier: "pro"},
+	})
+	proModels := listModels()
+	if len(proModels) != 4 {
+		t.Fatalf("pro tier expected 4 models, got %+v", proModels)
+	}
+	if _, hasCarbon := proModels["gemini-carbon"]; hasCarbon {
+		t.Fatal("pro tier must hide gemini-carbon")
+	}
+	hitsBefore := upstreamHits
+	code, body := postJSON("/v1/chat/completions", `{"model":"gemini-carbon","messages":[{"role":"user","content":"hi"}]}`)
+	if code != http.StatusForbidden || !strings.Contains(body, "无 Ultra 资格账号") || upstreamHits != hitsBefore {
+		t.Fatalf("pro calling gemini-carbon expected 403 without upstream hit, got code=%d body=%s", code, body)
+	}
+
+	_, _ = st.UpsertAccount(&store.AccountRecord{
+		ID: "acc_ultra", Email: "ultra@test", Enabled: true, AccessToken: "tok",
+		ExpiresAt:    time.Now().Add(time.Hour).UnixMilli(),
+		Subscription: oauth.SubscriptionInfo{Source: "official", RPC: "GetUserStatus", Status: "ok", Tier: "ultra"},
+	})
+	_, _ = st.UpdateSettings(func(cfg *store.Settings) error {
+		cfg.ModelEfforts = map[string]string{
+			"gemini-neon":     "low",
+			"gemini-hydrogen": "none",
+		}
+		cfg.ModelAliases = map[string]string{
+			"fast-carbon": "gemini-carbon@low",
+		}
+		return nil
+	})
+	ultraModels := listModels()
+	if len(ultraModels) != 6 {
+		t.Fatalf("ultra tier + 1 alias expected 6 models, got %+v", ultraModels)
+	}
+	if ultraModels["gemini-neon"].DefaultEffort != "low" || ultraModels["gemini-neon"].UpstreamEffort != "high" {
+		t.Fatalf("unexpected gemini-neon efforts: %+v", ultraModels["gemini-neon"])
+	}
+	if ultraModels["gemini-hydrogen"].DefaultEffort != "none" || ultraModels["gemini-carbon"].DefaultEffort != "high" {
+		t.Fatalf("unexpected model efforts: hydrogen=%+v carbon=%+v", ultraModels["gemini-hydrogen"], ultraModels["gemini-carbon"])
+	}
+	if ultraModels["fast-carbon"].DefaultEffort != "low" {
+		t.Fatalf("expected alias fast-carbon default effort=low, got %+v", ultraModels["fast-carbon"])
+	}
+	if ultraModels["gemini-auto"].DefaultEffort != "" || ultraModels["gemini-auto"].UpstreamEffort != "" {
+		t.Fatalf("gemini-auto must not expose reasoning effort, got %+v", ultraModels["gemini-auto"])
+	}
+
+	code, body = postJSON("/v1/chat/completions", `{"model":"gemini-neon","messages":[{"role":"user","content":"hi"}]}`)
+	if code != 200 {
+		t.Fatalf("chat gemini-neon failed: %d %s", code, body)
+	}
+	_, mode, hasThink, think, _ := extractWireModeAndThinking(t, lastWireBody)
+	if mode != 3 || !hasThink || think != 1 {
+		t.Fatalf("expected console effort low -> think=1, got mode=%d hasThink=%v think=%d", mode, hasThink, think)
+	}
+
+	code, body = postJSON("/v1/chat/completions", `{"model":"gemini-neon","reasoning_effort":"none","messages":[{"role":"user","content":"hi"}]}`)
+	if code != 200 {
+		t.Fatalf("chat gemini-neon none failed: %d %s", code, body)
+	}
+	_, _, _, think, _ = extractWireModeAndThinking(t, lastWireBody)
+	if think != 0 {
+		t.Fatalf("expected req reasoning_effort=none -> think=0, got %d", think)
+	}
+
+	code, body = postJSON("/v1/chat/completions", `{"model":"gemini-neon@high","reasoning_effort":"none","messages":[{"role":"user","content":"hi"}]}`)
+	if code != 200 {
+		t.Fatalf("chat gemini-neon@high failed: %d %s", code, body)
+	}
+	_, _, _, think, _ = extractWireModeAndThinking(t, lastWireBody)
+	if think != 2 {
+		t.Fatalf("expected suffix @high to beat request none -> think=2, got %d", think)
+	}
+
+	code, body = postJSON("/v1/responses", `{"model":"fast-carbon","input":"hi"}`)
+	if code != 200 {
+		t.Fatalf("responses fast-carbon failed: %d %s", code, body)
+	}
+	_, mode, _, think, _ = extractWireModeAndThinking(t, lastWireBody)
+	if mode != 8 || think != 1 {
+		t.Fatalf("expected alias fast-carbon -> mode=8 think=1, got mode=%d think=%d", mode, think)
+	}
+
+	code, body = postJSON("/v1/messages", `{"model":"gemini-hydrogen","max_tokens":128,"messages":[{"role":"user","content":"hi"}]}`)
+	if code != 200 {
+		t.Fatalf("anthropic gemini-hydrogen failed: %d %s", code, body)
+	}
+	_, mode, _, think, _ = extractWireModeAndThinking(t, lastWireBody)
+	if mode != 1 || think != 0 {
+		t.Fatalf("expected anthropic console effort none -> mode=1 think=0, got mode=%d think=%d", mode, think)
+	}
+
+	code, _ = postJSON("/v1/chat/completions", `{"model":"gemini-auto@low","messages":[{"role":"user","content":"hi"}]}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("gemini-auto@low must be rejected with 400, got %d", code)
+	}
+	code, body = postJSON("/v1/chat/completions", `{"model":"gemini-auto","reasoning_effort":"high","thinking_level":2,"messages":[{"role":"user","content":"hi"}]}`)
+	if code != 200 {
+		t.Fatalf("gemini-auto with thinking params must succeed, got %d %s", code, body)
+	}
+	hasMode, _, hasThink, _, smart := extractWireModeAndThinking(t, lastWireBody)
+	if hasMode || hasThink || smart != 1 {
+		t.Fatalf("gemini-auto must omit fields 47/48 and set smart=1, got hasMode=%v hasThink=%v smart=%d", hasMode, hasThink, smart)
 	}
 }

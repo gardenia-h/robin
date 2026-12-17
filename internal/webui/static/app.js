@@ -276,7 +276,9 @@
   async function checkAuth() {
     try {
       const status = await api('/api/console/auth/status');
-      $('navVersion').textContent = 'v' + (status.version || '1.1.0');
+      const verTag = 'v' + (status.version || '1.3.0');
+      $('navVersion').textContent = verTag;
+      if ($('setCurrentVersion')) $('setCurrentVersion').textContent = verTag;
       if (status.authenticated) {
         csrfToken = status.csrf_token || '';
         enterConsole();
@@ -294,6 +296,8 @@
     $('appView').hidden = true;
     $('tabBar').hidden = true;
     $('btnLogout').hidden = true;
+    if ($('navUpdateBadge')) $('navUpdateBadge').hidden = true;
+    if ($('mobileUpdateBanner')) $('mobileUpdateBanner').hidden = true;
     $('setupBox').hidden = !needsSetup;
     $('loginBox').hidden = needsSetup;
   }
@@ -312,6 +316,8 @@
         refreshLogs();
       }
     }, 3000);
+    fetchUpdateStatus();
+    setTimeout(fetchUpdateStatus, 6500);
   }
 
   $('setupForm').onsubmit = async (e) => {
@@ -751,13 +757,17 @@
     activeChatAbort = controller;
     updateSendButton(true);
 
-    const payload = JSON.stringify({
+    const chatReqObj = {
       model: $('chatModelSelect').value || 'gemini-auto',
-      reasoning_effort: $('chatEffortSelect').value || 'high',
       stream: true,
       user: 'robin-chat-' + conv.id,
       messages: apiMessages,
-    });
+    };
+    const chosenEffort = ($('chatEffortSelect').value || '').trim();
+    if (chosenEffort) {
+      chatReqObj.reasoning_effort = chosenEffort;
+    }
+    const payload = JSON.stringify(chatReqObj);
 
     const doFetch = async () => {
       if (!csrfToken) await syncCSRFToken();
@@ -1009,6 +1019,7 @@
         </div>
       `).join('');
     }
+    refreshUsage();
 
     const nativeInfo = getNativeInfoSafe();
     const lanBanner = $('lanBanner');
@@ -1350,6 +1361,202 @@
     }
   }
 
+  let usageDays = 7;
+
+  function formatTok(n) {
+    const v = Number(n || 0);
+    if (v >= 1_000_000) return (v / 1_000_000).toFixed(2) + 'M';
+    if (v >= 10_000) return (v / 1_000).toFixed(1) + 'K';
+    return v.toLocaleString('zh-CN');
+  }
+
+  async function refreshUsage(daysOverride) {
+    if (daysOverride) usageDays = daysOverride;
+    try {
+      const report = await api(`/api/admin/usage?days=${usageDays}`);
+      renderUsageBoard(report);
+    } catch {}
+  }
+
+  function renderUsageBoard(rep) {
+    if (!rep || !rep.totals) return;
+    const t = rep.totals;
+    const today = rep.today || {};
+
+    $('usageKpiReqs').textContent = formatTok(t.requests);
+    $('usageKpiReqsSub').textContent = `今日 ${formatTok(today.requests || 0)} 次 · 累计 ${formatTok(t.all_time_requests || 0)}`;
+
+    $('usageKpiIn').textContent = formatTok(t.input_tokens);
+    $('usageKpiInSub').textContent = `今日 ${formatTok(today.input_tokens || 0)}`;
+
+    $('usageKpiOut').textContent = formatTok(t.output_tokens);
+    $('usageKpiOutSub').textContent = `区间总计 ${formatTok(t.total_tokens)}`;
+
+    $('usageKpiCached').textContent = formatTok(t.cached_tokens);
+    $('usageKpiCachedSub').textContent = `命中率 ${Number(t.cache_hit_rate || 0).toFixed(1)}%`;
+
+    renderUsageChart(rep.daily || []);
+    renderUsageModels(rep.by_model || []);
+    renderUsageRecent(rep.recent || []);
+  }
+
+  function renderUsageChart(daily) {
+    const wrap = $('usageChartWrap');
+    const tip = $('usageTooltip');
+    if (tip) tip.hidden = true;
+    if (!wrap) return;
+    if (!Array.isArray(daily) || daily.length === 0) {
+      wrap.innerHTML = '<div class="usage-empty">暂无每日趋势数据</div>';
+      return;
+    }
+
+    const maxTot = Math.max(1, ...daily.map((d) => Number(d.total_tokens || 0)));
+    const W = 560;
+    const H = 180;
+    const padL = 12;
+    const padR = 12;
+    const padT = 16;
+    const padB = 26;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const n = daily.length;
+    const slotW = plotW / n;
+    const barW = Math.max(6, Math.min(24, slotW * 0.62));
+
+    const bars = [];
+    const linePts = [];
+    const labels = [];
+    const labelStep = n > 14 ? 5 : (n > 7 ? 2 : 1);
+
+    daily.forEach((d, idx) => {
+      const inTok = Number(d.input_tokens || 0);
+      const outTok = Number(d.output_tokens || 0);
+      const tot = Number(d.total_tokens || (inTok + outTok));
+      const cx = padL + slotW * idx + slotW / 2;
+      const x = cx - barW / 2;
+      const totH = tot > 0 ? Math.max(3, (tot / maxTot) * plotH) : 0;
+      const outH = tot > 0 ? (outTok / tot) * totH : 0;
+      const inH = Math.max(0, totH - outH);
+      const yTop = padT + plotH - totH;
+      const yIn = padT + plotH - inH;
+
+      linePts.push(`${cx.toFixed(1)},${yTop.toFixed(1)}`);
+
+      const shortDate = String(d.date || '').slice(5);
+      if (idx % labelStep === 0 || idx === n - 1) {
+        labels.push(`<text class="usage-svg-label" x="${cx.toFixed(1)}" y="${H - 6}" text-anchor="middle">${escapeHtml(shortDate)}</text>`);
+      }
+
+      bars.push(`
+        <g class="usage-bar-col" data-idx="${idx}" tabindex="0">
+          <rect class="usage-bar-hit" x="${(padL + slotW * idx).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" fill="transparent"></rect>
+          ${inH > 0 ? `<rect class="usage-bar-in" x="${x.toFixed(1)}" y="${yIn.toFixed(1)}" width="${barW.toFixed(1)}" height="${inH.toFixed(1)}" rx="2"></rect>` : ''}
+          ${outH > 0 ? `<rect class="usage-bar-out" x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${outH.toFixed(1)}" rx="2"></rect>` : ''}
+          ${tot > 0 ? `<circle class="usage-dot" cx="${cx.toFixed(1)}" cy="${yTop.toFixed(1)}" r="2.6"></circle>` : ''}
+        </g>
+      `);
+    });
+
+    const gridLines = [0, 0.5, 1].map((r) => {
+      const gy = (padT + plotH * (1 - r)).toFixed(1);
+      return `<line class="usage-grid-line" x1="${padL}" y1="${gy}" x2="${W - padR}" y2="${gy}"></line>`;
+    }).join('');
+
+    wrap.innerHTML = `
+      <svg class="usage-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="每日 Token 消耗趋势图">
+        ${gridLines}
+        <polyline class="usage-trend-line" fill="none" points="${linePts.join(' ')}"></polyline>
+        ${bars.join('')}
+        ${labels.join('')}
+      </svg>
+    `;
+
+    const showTip = (idx) => {
+      const d = daily[idx];
+      if (!d || !tip) return;
+      tip.innerHTML = `<strong>${escapeHtml(d.date)}</strong> · 请求 ${d.requests || 0} 次 · 总计 ${formatTok(d.total_tokens || 0)}（输入 ${formatTok(d.input_tokens || 0)} / 输出 ${formatTok(d.output_tokens || 0)} / 缓存 ${formatTok(d.cached_tokens || 0)}）`;
+      tip.hidden = false;
+    };
+    wrap.querySelectorAll('.usage-bar-col').forEach((g) => {
+      const idx = Number(g.dataset.idx);
+      g.addEventListener('mouseenter', () => showTip(idx));
+      g.addEventListener('click', () => showTip(idx));
+      g.addEventListener('focus', () => showTip(idx));
+    });
+  }
+
+  function renderUsageModels(models) {
+    const list = $('usageModelList');
+    const cnt = $('usageModelCount');
+    if (cnt) cnt.textContent = `${models.length} 个模型`;
+    if (!list) return;
+    if (!Array.isArray(models) || models.length === 0) {
+      list.innerHTML = '<div class="usage-empty">当前时间窗内暂无模型消耗</div>';
+      return;
+    }
+    list.innerHTML = models.map((m) => {
+      const pct = Math.max(2, Math.min(100, Number(m.share_percent || 0)));
+      return `
+        <div class="usage-model-row">
+          <div class="usage-model-top">
+            <strong class="usage-model-name">${escapeHtml(m.model)}</strong>
+            <span class="usage-model-meta">${formatTok(m.total_tokens)} (${Number(m.share_percent || 0).toFixed(1)}%) · ${m.requests} 次</span>
+          </div>
+          <div class="progress-track"><div class="progress-fill usage-share-fill" style="width:${pct}%"></div></div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderUsageRecent(records) {
+    const list = $('usageRecentList');
+    const cnt = $('usageRecentCount');
+    if (cnt) cnt.textContent = `显示 ${records.length} / 50 条`;
+    if (!list) return;
+    if (!Array.isArray(records) || records.length === 0) {
+      list.innerHTML = '<div class="usage-empty">暂无最近调用记录</div>';
+      return;
+    }
+    list.innerHTML = records.map((r) => `
+      <div class="usage-rec-row">
+        <div class="usage-rec-main">
+          <span class="chip">${escapeHtml(String(r.protocol || 'openai').toUpperCase())}</span>
+          <strong class="usage-rec-model">${escapeHtml(r.model || '-')}</strong>
+          <span class="usage-rec-acc">${escapeHtml(r.account_label || '-')}</span>
+        </div>
+        <div class="usage-rec-nums">
+          <span>输入 ${formatTok(r.input_tokens)}</span>
+          <span>输出 ${formatTok(r.output_tokens)}</span>
+          ${Number(r.cached_tokens || 0) > 0 ? `<span class="usage-rec-cache">缓存 ${formatTok(r.cached_tokens)}</span>` : ''}
+          <span class="usage-rec-time">${escapeHtml(formatLocalTime(r.timestamp))}</span>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  if ($('usageDaysPills')) {
+    $('usageDaysPills').querySelectorAll('[data-days]').forEach((btn) => {
+      btn.onclick = () => {
+        const d = Number(btn.dataset.days || 7);
+        $('usageDaysPills').querySelectorAll('[data-days]').forEach((b) => b.classList.toggle('active', b === btn));
+        refreshUsage(d);
+      };
+    });
+  }
+  if ($('btnClearUsage')) {
+    $('btnClearUsage').onclick = async () => {
+      const ok = await openPromptModal({ title: '清空 Token 统计', message: '确认清空全部 Token 消耗统计与调用明细？此操作不可撤销。', okText: '确认清空' });
+      if (!ok) return;
+      try {
+        await api('/api/admin/usage/clear', { method: 'POST' });
+        showToast('已清空 Token 消耗统计记录');
+        await refreshUsage();
+      } catch (err) {
+        showToast('清空失败: ' + err.message);
+      }
+    };
+  }
+
   function renderModels(models, settings) {
     const grid = $('modelGrid');
     const hasModels = Array.isArray(models) && models.length > 0;
@@ -1358,7 +1565,37 @@
     if (!hasModels) { grid.innerHTML = ''; return; }
 
     const disabledSet = new Set(settings.disabled_models || []);
-    grid.innerHTML = models.map((m) => `
+    const modelEfforts = settings.model_efforts || {};
+    const effortOptions = [
+      { value: '', label: '默认（high）' },
+      { value: 'none', label: 'none（关闭思考）' },
+      { value: 'low', label: 'low（低）' },
+      { value: 'medium', label: 'medium（中）' },
+      { value: 'high', label: 'high（高，上游默认）' },
+    ];
+    grid.innerHTML = models.map((m) => {
+      let effortHtml = '';
+      if (!m.alias_of) {
+        if (m.reasoning) {
+          const curVal = modelEfforts[m.id] || '';
+          const opts = effortOptions.map((o) => `<option value="${o.value}"${curVal === o.value ? ' selected' : ''}>${o.label}</option>`).join('');
+          effortHtml = `
+            <div class="model-effort-row">
+              <label class="model-effort-label" for="effort-${escapeHtml(m.id)}">思考档位</label>
+              <select class="model-effort-select" id="effort-${escapeHtml(m.id)}" data-effort-model="${escapeHtml(m.id)}">${opts}</select>
+            </div>`;
+        } else {
+          effortHtml = `
+            <div class="model-effort-row">
+              <label class="model-effort-label">思考档位</label>
+              <select class="model-effort-select" disabled><option value="">自动（不可选）</option></select>
+            </div>`;
+        }
+      } else {
+        const effLabel = m.reasoning ? (m.default_reasoning_effort || 'high') : '自动';
+        effortHtml = `<div class="muted small-note">生效思考档位：<strong>${escapeHtml(effLabel)}</strong></div>`;
+      }
+      return `
       <article class="model-card ${m.disabled ? 'is-disabled' : ''}">
         <div class="model-head">
           <span class="model-id">${escapeHtml(m.id)}</span>
@@ -1370,11 +1607,14 @@
         <div class="chip-group">
           <span class="chip">${Math.round((m.context_window || 128000) / 1000)}K</span>
           <span class="chip chip-ok">可用账号 ${m.eligible_accounts}</span>
-          ${m.reasoning ? '<span class="chip">思考</span>' : ''}
+          ${m.reasoning ? '<span class="chip">支持思考</span>' : '<span class="chip">智能路由</span>'}
           ${m.alias_of ? `<span class="chip chip-warn">别名→${escapeHtml(m.alias_of)}</span>` : ''}
         </div>
+        <div class="muted small-note">订阅门槛: ${escapeHtml(m.tier_requirement || '')}</div>
+        ${effortHtml}
       </article>
-    `).join('');
+      `;
+    }).join('');
 
     grid.querySelectorAll('[data-copy-model]').forEach((b) => {
       b.onclick = () => copyText(b.dataset.copyModel, '已复制模型 ID');
@@ -1391,9 +1631,38 @@
         } catch (err) { showToast('更新失败: ' + err.message); }
       };
     });
+    grid.querySelectorAll('[data-effort-model]').forEach((sel) => {
+      sel.onchange = async () => {
+        const id = sel.dataset.effortModel;
+        const val = sel.value;
+        const next = Object.assign({}, overview?.settings?.model_efforts || {});
+        if (!val) {
+          delete next[id];
+        } else {
+          next[id] = val;
+        }
+        sel.disabled = true;
+        try {
+          await api('/api/console/models/rules', {
+            method: 'PATCH',
+            body: JSON.stringify({ model_efforts: next }),
+          });
+          showToast(`已更新 ${id} 思考档位：${val || '默认（high）'}`);
+          await refreshOverview();
+        } catch (err) {
+          showToast('保存思考档位失败: ' + err.message);
+          sel.disabled = false;
+        }
+      };
+    });
 
+    const aliasSelect = $('aliasToSelect');
+    const prevAliasVal = aliasSelect.value;
     const baseModels = models.filter((m) => !m.alias_of);
-    $('aliasToSelect').innerHTML = baseModels.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.id)}</option>`).join('');
+    aliasSelect.innerHTML = baseModels.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.id)}</option>`).join('');
+    if (baseModels.some((m) => m.id === prevAliasVal)) {
+      aliasSelect.value = prevAliasVal;
+    }
 
     const aliases = settings.model_aliases || {};
     const entries = Object.entries(aliases);
@@ -1637,6 +1906,113 @@
   };
   $('btnCloseKeyTicket').onclick = () => $('keyTicketDialog').close();
   $('btnKeyDialogX').onclick = () => $('keyTicketDialog').close();
+
+  let latestUpdateStatus = null;
+
+  function openExternalLink(url) {
+    if (!url || url === '#') return;
+    if (window.RobinAndroid && typeof window.RobinAndroid.openExternalUrl === 'function') {
+      window.RobinAndroid.openExternalUrl(url);
+      return;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
+  function renderUpdateStatus(st) {
+    if (!st) return;
+    latestUpdateStatus = st;
+    if ($('setCurrentVersion') && st.current_version) {
+      $('setCurrentVersion').textContent = st.current_version;
+    }
+    const hasUpd = Boolean(st.has_update && st.latest_version);
+    const navBadge = $('navUpdateBadge');
+    const mobBanner = $('mobileUpdateBanner');
+    const openBtn = $('btnOpenUpdateModal');
+    const metaEl = $('updateCheckMeta');
+
+    if (navBadge) {
+      navBadge.hidden = !hasUpd;
+      if (hasUpd) navBadge.textContent = '发现新版 ' + st.latest_version;
+    }
+    if (mobBanner) {
+      mobBanner.hidden = !hasUpd;
+      if (hasUpd && $('mobileUpdateText')) {
+        $('mobileUpdateText').textContent = `发现新版 ${st.latest_version}（当前 ${st.current_version || 'v1.3.0'}）`;
+      }
+    }
+    if (openBtn) {
+      openBtn.hidden = !hasUpd;
+      if (hasUpd) openBtn.textContent = `查看 ${st.latest_version} ↗`;
+    }
+    if (metaEl) {
+      if (!st.enabled) {
+        metaEl.textContent = '已禁用在线更新检查';
+      } else if (hasUpd) {
+        metaEl.textContent = `发现新版本 ${st.latest_version}`;
+      } else if (st.checked_at) {
+        metaEl.textContent = `已是最新版本（上次检查：${formatLocalTime(st.checked_at)}）`;
+      } else {
+        metaEl.textContent = '后台静默检查中...';
+      }
+    }
+  }
+
+  function openUpdateModal(st) {
+    const data = st || latestUpdateStatus;
+    if (!data) return;
+    $('updateModalTitle').textContent = data.has_update ? `✦ 发现新版本 ${data.latest_version}` : '当前已是最新版本';
+    $('updateCurVer').textContent = data.current_version || 'v1.3.0';
+    $('updateLatestVer').textContent = data.latest_version || data.current_version || 'v1.3.0';
+    const pubText = data.published_at ? `发布时间：${formatLocalTime(data.published_at)}` : '';
+    const titleText = data.release_name ? `${data.release_name}` : '';
+    $('updateReleaseMeta').textContent = [titleText, pubText].filter(Boolean).join(' · ') || (data.repo || '');
+    $('updateReleaseNotes').textContent = (data.release_notes && data.release_notes.trim())
+      ? data.release_notes.trim()
+      : '请点击下方「前往下载」查看 GitHub Release 完整更新说明与安装包。';
+    const dlBtn = $('btnUpdateDownload');
+    dlBtn.onclick = () => openExternalLink(data.release_url || data.repo_url || 'https://github.com/VVVVVVVILK/Robin2API/releases');
+    if (!$('updateDialog').open) {
+      $('updateDialog').showModal();
+    }
+  }
+
+  async function fetchUpdateStatus() {
+    try {
+      const st = await api('/api/admin/update');
+      renderUpdateStatus(st);
+    } catch {}
+  }
+
+  if ($('navUpdateBadge')) $('navUpdateBadge').onclick = () => openUpdateModal();
+  if ($('btnMobileUpdateView')) $('btnMobileUpdateView').onclick = () => openUpdateModal();
+  if ($('btnOpenUpdateModal')) $('btnOpenUpdateModal').onclick = () => openUpdateModal();
+  if ($('btnCloseUpdateModal')) $('btnCloseUpdateModal').onclick = () => $('updateDialog').close();
+  if ($('btnUpdateDialogX')) $('btnUpdateDialogX').onclick = () => $('updateDialog').close();
+  if ($('btnCheckUpdate')) {
+    $('btnCheckUpdate').onclick = async () => {
+      const btn = $('btnCheckUpdate');
+      btn.disabled = true;
+      btn.textContent = '检查中...';
+      try {
+        const st = await api('/api/admin/update/check', { method: 'POST' });
+        renderUpdateStatus(st);
+        if (st.has_update) {
+          openUpdateModal(st);
+        } else if (st.throttled) {
+          showToast('检查过于频繁，请 30 秒后再试');
+        } else if (!st.enabled) {
+          showToast('更新检查已通过环境变量关闭');
+        } else {
+          showToast(`当前 ${st.current_version} 已是最新版本`);
+        }
+      } catch (err) {
+        showToast('检查更新失败: ' + err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '检查更新 ↻';
+      }
+    };
+  }
 
   $('btnSaveSettings').onclick = async () => {
     try {

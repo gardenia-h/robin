@@ -8,6 +8,8 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -60,6 +62,9 @@ public class MainActivity extends Activity implements GatewayService.StateListen
 
     private static final int REQ_POST_NOTIFICATIONS = 1001;
     private static final int REQ_FILE_CHOOSER = 1002;
+    private static final String PREFS_RUNTIME = "robin_runtime";
+    private static final String KEY_WEB_VER_CODE = "web_version_code";
+    private static final String KEY_WEB_VER_NAME = "web_version_name";
 
     private int colorBg = Color.parseColor("#F4F6FF");
     private int colorTop = Color.parseColor("#FFFFFF");
@@ -76,6 +81,8 @@ public class MainActivity extends Activity implements GatewayService.StateListen
     private boolean isLightTheme = true;
 
     private RobinPrefs prefs;
+    private boolean upgradedWebCacheCleared = false;
+    private long appVersionCode = 0L;
 
     private LinearLayout rootLayout;
     private LinearLayout topBar;
@@ -479,6 +486,7 @@ public class MainActivity extends Activity implements GatewayService.StateListen
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setCacheMode(WebSettings.LOAD_NO_CACHE);
         s.setTextZoom(100);
+        clearWebCacheOnUpgradeIfNeeded(wv);
 
         wv.addJavascriptInterface(new AndroidBridge(), "RobinAndroid");
 
@@ -902,7 +910,12 @@ public class MainActivity extends Activity implements GatewayService.StateListen
                 webView.setVisibility(View.VISIBLE);
                 if (!webLoaded) {
                     webLoaded = true;
-                    webView.loadUrl(baseUrl + "/");
+                    String url = baseUrl + "/";
+                    if (upgradedWebCacheCleared && appVersionCode > 0) {
+                        url = baseUrl + "/?v=" + appVersionCode;
+                        upgradedWebCacheCleared = false;
+                    }
+                    webView.loadUrl(url);
                 }
                 break;
 
@@ -1059,6 +1072,33 @@ public class MainActivity extends Activity implements GatewayService.StateListen
                 webLoaded = false;
                 GatewayService.restartGateway(MainActivity.this);
             });
+        }
+
+        @JavascriptInterface
+        public boolean isAndroidApp() {
+            return true;
+        }
+    }
+
+    private void clearWebCacheOnUpgradeIfNeeded(WebView wv) {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            long curCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode;
+            String curName = pi.versionName != null ? pi.versionName : "";
+            appVersionCode = curCode;
+
+            SharedPreferences rtPrefs = getSharedPreferences(PREFS_RUNTIME, MODE_PRIVATE);
+            long prevCode = rtPrefs.getLong(KEY_WEB_VER_CODE, -1L);
+            String prevName = rtPrefs.getString(KEY_WEB_VER_NAME, "");
+            if (prevCode != curCode || !curName.equals(prevName)) {
+                wv.clearCache(true);
+                upgradedWebCacheCleared = true;
+                rtPrefs.edit()
+                        .putLong(KEY_WEB_VER_CODE, curCode)
+                        .putString(KEY_WEB_VER_NAME, curName)
+                        .apply();
+            }
+        } catch (Exception ignored) {
         }
     }
 }

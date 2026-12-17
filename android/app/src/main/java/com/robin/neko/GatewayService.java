@@ -9,6 +9,8 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.net.ConnectivityManager;
@@ -25,10 +27,13 @@ import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
@@ -67,6 +72,10 @@ public class GatewayService extends Service {
     private static final int NOTIFICATION_ID = 8787;
     private static final int MAX_LOG_LINES = 120;
     private static final int MAX_AUTO_RESTARTS = 3;
+    private static final String PREFS_RUNTIME = "robin_runtime";
+    private static final String KEY_SVC_VER_CODE = "svc_version_code";
+    private static final String KEY_SVC_VER_NAME = "svc_version_name";
+    private static final String KEY_LAST_PID = "gateway_pid";
 
     public interface StateListener {
         void onGatewayStateChanged(int state, String message);
@@ -206,21 +215,32 @@ public class GatewayService extends Service {
     }
 
     private void startGatewayAsync() {
+        final long curVerCode = getCurrentVersionCode();
+        final String curVerName = getCurrentVersionName();
+        final SharedPreferences rtPrefs = getSharedPreferences(PREFS_RUNTIME, MODE_PRIVATE);
+        final long prevVerCode = rtPrefs.getLong(KEY_SVC_VER_CODE, -1L);
+        final String prevVerName = rtPrefs.getString(KEY_SVC_VER_NAME, "");
+        final boolean upgraded = (prevVerCode != curVerCode) || !curVerName.equals(prevVerName);
+
         synchronized (procLock) {
-            if (gatewayProcess != null && gatewayProcess.isAlive()) {
+            if (!upgraded && gatewayProcess != null && gatewayProcess.isAlive()) {
                 return;
             }
         }
-        publishState(STATE_STARTING, "正在启动 Robin 核心网关...");
+        publishState(STATE_STARTING, upgraded ? "检测到版本升级，正在重启 Robin 核心网关..." : "正在启动 Robin 核心网关...");
 
         Thread worker = new Thread(() -> {
             RobinPrefs prefs = new RobinPrefs(this);
             String host = prefs.getBindHost();
+            String connectHost = prefs.getConnectHost();
             int port = prefs.getPort();
             String baseUrl = prefs.getLocalBaseUrl();
             String displayAddr = prefs.getDisplayAddress();
 
             try {
+                // 覆盖安装或重启前彻底清理残留旧版 librobin.so 进程并等待端口释放
+                terminateLingeringGatewayProcesses(rtPrefs, connectHost, port);
+
                 File binFile = new File(getApplicationInfo().nativeLibraryDir, "librobin.so");
                 if (!binFile.exists()) {
                     String err = "未找到核心二进制: " + binFile.getAbsolutePath();
@@ -234,10 +254,12 @@ public class GatewayService extends Service {
                     binFile.setExecutable(true, false);
                 }
 
+                // 严格保留 filesDir/data 下的用户账号凭据与配置，绝不清空
                 File dataDir = new File(getFilesDir(), "data");
                 if (!dataDir.exists() && !dataDir.mkdirs()) {
                     Log.w(TAG, "mkdirs failed for " + dataDir.getAbsolutePath());
                 }
+                boolean hasExistingState = new File(dataDir, "state.json").exists();
 
                 List<String> cmd = new ArrayList<>();
                 cmd.add(binFile.getAbsolutePath());
@@ -259,6 +281,13 @@ public class GatewayService extends Service {
                 env.put("ROBIN_DATA_DIR", dataDir.getAbsolutePath());
                 env.put("HOME", getFilesDir().getAbsolutePath());
                 env.put("TMPDIR", getCacheDir().getAbsolutePath());
+                if (upgraded && (prevVerCode > 0L || hasExistingState)) {
+                    // 覆盖升级场景通知后端在 /healthz 就绪后静默重新探活账号订阅、配额与模型资格
+                    env.put("ROBIN_UPGRADE_REPROBE", "1");
+                    if (!prevVerName.isEmpty()) {
+                        env.put("ROBIN_PREV_VERSION", prevVerName);
+                    }
+                }
 
                 TimeZone tz = TimeZone.getDefault();
                 env.put("TZ", tz.getID());
@@ -285,6 +314,10 @@ public class GatewayService extends Service {
                     proc = pb.start();
                     gatewayProcess = proc;
                 }
+                int spawnedPid = extractProcessPid(proc);
+                if (spawnedPid > 0) {
+                    rtPrefs.edit().putInt(KEY_LAST_PID, spawnedPid).apply();
+                }
 
                 final String[] lastLine = new String[]{""};
                 Thread logDrainer = new Thread(() -> {
@@ -302,10 +335,14 @@ public class GatewayService extends Service {
                 logDrainer.setDaemon(true);
                 logDrainer.start();
 
-                boolean ready = waitUntilHealthy(proc, baseUrl, 50, 150);
+                boolean ready = waitUntilHealthy(proc, baseUrl, 60, 150);
                 if (stopping) return;
 
                 if (ready) {
+                    rtPrefs.edit()
+                            .putLong(KEY_SVC_VER_CODE, curVerCode)
+                            .putString(KEY_SVC_VER_NAME, curVerName)
+                            .apply();
                     long startedMs = System.currentTimeMillis();
                     runningSinceMs = startedMs;
                     publishState(STATE_RUNNING, "运行中 · " + displayAddr);
@@ -333,6 +370,143 @@ public class GatewayService extends Service {
         }, "robin-launcher");
         worker.setDaemon(true);
         worker.start();
+    }
+
+    private long getCurrentVersionCode() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                return pi.getLongVersionCode();
+            }
+            return pi.versionCode;
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private String getCurrentVersionName() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return pi.versionName != null ? pi.versionName : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private void terminateLingeringGatewayProcesses(SharedPreferences prefs, String connectHost, int port) {
+        Process oldProc;
+        synchronized (procLock) {
+            oldProc = gatewayProcess;
+            gatewayProcess = null;
+        }
+        if (oldProc != null) {
+            try {
+                oldProc.destroy();
+                if (!oldProc.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                    oldProc.destroyForcibly();
+                }
+            } catch (Exception ignored) {
+                try {
+                    oldProc.destroyForcibly();
+                } catch (Exception ignored2) {
+                }
+            }
+        }
+
+        int myPid = android.os.Process.myPid();
+        int lastPid = prefs.getInt(KEY_LAST_PID, -1);
+        if (lastPid > 0 && lastPid != myPid) {
+            killIfGatewayPid(lastPid);
+            prefs.edit().remove(KEY_LAST_PID).apply();
+        }
+
+        // 额外扫描当前应用 UID 可读的 /proc/<pid>/cmdline，清理旧版未保存 PID 的残留 librobin.so 进程
+        try {
+            File procDir = new File("/proc");
+            String[] entries = procDir.list();
+            if (entries != null) {
+                for (String name : entries) {
+                    if (name == null || name.isEmpty() || !Character.isDigit(name.charAt(0))) {
+                        continue;
+                    }
+                    try {
+                        int pid = Integer.parseInt(name);
+                        if (pid > 0 && pid != myPid && pid != lastPid) {
+                            killIfGatewayPid(pid);
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        waitUntilPortReleased(connectHost, port, 2500);
+    }
+
+    private void killIfGatewayPid(int pid) {
+        try {
+            File cmdFile = new File("/proc/" + pid + "/cmdline");
+            if (!cmdFile.exists() || !cmdFile.canRead()) {
+                return;
+            }
+            byte[] buf = new byte[512];
+            int n;
+            try (FileInputStream fis = new FileInputStream(cmdFile)) {
+                n = fis.read(buf);
+            }
+            if (n <= 0) {
+                return;
+            }
+            String cmdline = new String(buf, 0, n, StandardCharsets.UTF_8);
+            if (cmdline.contains("librobin.so")) {
+                Log.i(TAG, "terminating lingering gateway process pid=" + pid);
+                android.os.Process.killProcess(pid);
+                try {
+                    Thread.sleep(200);
+                } catch (InterruptedException ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void waitUntilPortReleased(String connectHost, int port, long maxWaitMs) {
+        long deadline = System.currentTimeMillis() + maxWaitMs;
+        while (System.currentTimeMillis() < deadline) {
+            try (Socket s = new Socket()) {
+                s.connect(new InetSocketAddress(connectHost, port), 150);
+                try {
+                    Thread.sleep(150);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            } catch (Exception e) {
+                return;
+            }
+        }
+    }
+
+    private int extractProcessPid(Process proc) {
+        if (proc == null) {
+            return -1;
+        }
+        try {
+            String s = proc.toString();
+            int idx = s.indexOf("pid=");
+            if (idx >= 0) {
+                int start = idx + 4;
+                int end = start;
+                while (end < s.length() && Character.isDigit(s.charAt(end))) {
+                    end++;
+                }
+                if (end > start) {
+                    return Integer.parseInt(s.substring(start, end));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return -1;
     }
 
     private void watchProcessExit(Process proc, String[] lastLine, long startedMs, RobinPrefs prefs) {

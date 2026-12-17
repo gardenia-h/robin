@@ -14,7 +14,7 @@
       <a class="brand" href="#chat" id="brandLink">
         <span class="brand-dot" aria-hidden="true"></span>
         <span class="brand-name">Robin</span>
-        <span class="badge-ver" id="navVersion">v1.1.0</span>
+        <span class="badge-ver" id="navVersion">v1.3.0</span>
       </a>
       <nav class="web-tabs" id="tabBar" hidden>
         <button class="tab-btn active" data-tab="chat" type="button">对话</button>
@@ -25,6 +25,7 @@
         <button class="tab-btn" data-tab="ops" type="button">运维</button>
       </nav>
       <div class="web-actions">
+        <button class="nav-update-pill" id="navUpdateBadge" type="button" hidden>发现新版</button>
         <button class="icon-pill" id="btnThemeSwitch" type="button" title="切换主题">🐾</button>
         <button class="btn-ghost-sm" id="btnLogout" type="button" hidden>退出</button>
       </div>
@@ -73,6 +74,10 @@
 
   <!-- 主内容区 -->
   <main class="main-wrap" id="appView" hidden>
+    <div class="mobile-update-banner" id="mobileUpdateBanner" hidden>
+      <div class="mub-text" id="mobileUpdateText">发现新版本可用</div>
+      <button class="btn-primary-sm mub-btn" id="btnMobileUpdateView" type="button">查看更新</button>
+    </div>
 
     <!-- TAB 1: 内置 Gemini 对话 -->
     <section class="tab-panel active chat-panel" id="tab-chat">
@@ -83,9 +88,11 @@
           <option value="gemini-neon">gemini-neon</option>
         </select>
         <select class="chat-select chat-select-sm" id="chatEffortSelect" aria-label="思考强度">
+          <option value="">思考:默认</option>
           <option value="high">思考:高</option>
+          <option value="medium">思考:中</option>
           <option value="low">思考:低</option>
-          <option value="off">思考:关</option>
+          <option value="none">思考:关</option>
         </select>
         <button class="icon-btn" id="btnChatSystem" type="button" title="人设与提示词">🐾</button>
         <button class="icon-btn" id="btnChatNew" type="button" title="新建对话">＋</button>
@@ -205,6 +212,83 @@
         <div class="traffic-list" id="trafficList"></div>
       </div>
 
+      <!-- Token 消耗统计看板（纯原生 SVG + 7/14/30天切换） -->
+      <div class="card usage-board-card" id="usageBoardCard">
+        <div class="card-head usage-head">
+          <div>
+            <h3><span class="paw-badge" aria-hidden="true">✦</span> Token 消耗统计</h3>
+            <p class="muted small-note" id="usageSubHint">统计 OpenAI / Responses / Anthropic / MCP / 对话成功调用估算 Token</p>
+          </div>
+          <div class="usage-controls">
+            <div class="seg-switch" id="usageDaysPills">
+              <button class="seg-btn active" data-days="7" type="button">7 天</button>
+              <button class="seg-btn" data-days="14" type="button">14 天</button>
+              <button class="seg-btn" data-days="30" type="button">30 天</button>
+            </div>
+            <button class="btn-danger-sm" id="btnClearUsage" type="button">清空记录</button>
+          </div>
+        </div>
+
+        <div class="usage-kpi-grid">
+          <div class="usage-kpi-card">
+            <span class="usage-kpi-label">总请求数</span>
+            <strong class="usage-kpi-val" id="usageKpiReqs">0</strong>
+            <span class="usage-kpi-sub" id="usageKpiReqsSub">今日 0 次</span>
+          </div>
+          <div class="usage-kpi-card">
+            <span class="usage-kpi-label">输入 Token</span>
+            <strong class="usage-kpi-val" id="usageKpiIn">0</strong>
+            <span class="usage-kpi-sub" id="usageKpiInSub">今日 0</span>
+          </div>
+          <div class="usage-kpi-card">
+            <span class="usage-kpi-label">输出 Token</span>
+            <strong class="usage-kpi-val" id="usageKpiOut">0</strong>
+            <span class="usage-kpi-sub" id="usageKpiOutSub">总计 0</span>
+          </div>
+          <div class="usage-kpi-card">
+            <span class="usage-kpi-label">缓存命中 Token</span>
+            <strong class="usage-kpi-val" id="usageKpiCached">0</strong>
+            <span class="usage-kpi-sub" id="usageKpiCachedSub">命中率 0.0%</span>
+          </div>
+        </div>
+
+        <div class="usage-viz-grid">
+          <div class="usage-sub-box">
+            <div class="usage-sub-head">
+              <strong>每日消耗趋势</strong>
+              <div class="usage-legend">
+                <span class="ul-item"><i class="ul-dot in"></i>输入</span>
+                <span class="ul-item"><i class="ul-dot out"></i>输出</span>
+              </div>
+            </div>
+            <div class="usage-chart-wrap" id="usageChartWrap">
+              <div class="usage-empty">暂无统计数据</div>
+            </div>
+            <div class="usage-tooltip" id="usageTooltip" hidden></div>
+          </div>
+
+          <div class="usage-sub-box">
+            <div class="usage-sub-head">
+              <strong>按模型消耗占比</strong>
+              <span class="muted small-note" id="usageModelCount">0 个模型</span>
+            </div>
+            <div class="usage-model-list" id="usageModelList">
+              <div class="usage-empty">暂无模型消耗记录</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="usage-recent-box">
+          <div class="usage-sub-head">
+            <strong>最近调用明细</strong>
+            <span class="muted small-note" id="usageRecentCount">最多保留最近 50 条</span>
+          </div>
+          <div class="usage-recent-list" id="usageRecentList">
+            <div class="usage-empty">暂无调用明细</div>
+          </div>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-head">
           <h3>配额与异常监控</h3>
@@ -247,7 +331,7 @@
       <div class="page-head">
         <div>
           <h2>模型目录</h2>
-          <p class="sub-meta">按当前有效账号订阅等级动态生成</p>
+          <p class="sub-meta">按当前有效账号订阅等级动态生成 · 支持下拉框、<code>reasoning_effort</code> 或「模型名@档位」设置思考强度</p>
         </div>
         <div class="head-actions">
           <button class="btn-outline-sm" id="btnRefreshModels" type="button">探测刷新</button>
@@ -392,6 +476,19 @@
 
           <button class="btn-primary btn-full" id="btnSaveSettings" type="button">保存系统设置</button>
           <p class="save-ok" id="settingsToast" hidden></p>
+        </div>
+
+        <div class="card">
+          <div class="card-head update-settings-head">
+            <div>
+              <h3>软件版本与更新检查</h3>
+              <p class="muted small-note">当前版本：<strong id="setCurrentVersion">v1.3.0</strong> · <span id="updateCheckMeta">尚未检查更新</span></p>
+            </div>
+            <div class="update-settings-actions">
+              <button class="btn-outline-sm" id="btnCheckUpdate" type="button">检查更新 ↻</button>
+              <button class="btn-primary-sm" id="btnOpenUpdateModal" type="button" hidden>查看新版本 ↗</button>
+            </div>
+          </div>
         </div>
 
         <div class="card">
@@ -614,6 +711,31 @@
           <button class="btn-primary btn-flex" id="btnPromptOk" type="button">确认</button>
           <button class="btn-outline btn-flex" id="btnPromptCancel" type="button">取消</button>
         </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 软件更新详情弹窗 -->
+  <dialog class="sheet-dialog" id="updateDialog">
+    <div class="sheet-box update-modal">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h3 id="updateModalTitle">✦ 发现新版本</h3>
+        <button class="close-x" id="btnUpdateDialogX" type="button">×</button>
+      </div>
+      <div class="sheet-body stack-sm">
+        <div class="update-ver-row">
+          <span class="chip" id="updateCurVer">v1.3.0</span>
+          <span class="update-arrow">→</span>
+          <span class="chip chip-ok" id="updateLatestVer">v1.3.0</span>
+        </div>
+        <p class="muted small-note update-meta" id="updateReleaseMeta"></p>
+        <pre class="test-output update-notes" id="updateReleaseNotes">暂无更新说明。</pre>
+        <div class="row-gap">
+          <button class="btn-primary btn-flex" id="btnUpdateDownload" type="button">前往下载 ↗</button>
+          <button class="btn-outline btn-flex" id="btnCloseUpdateModal" type="button">稍后再说</button>
+        </div>
+        <p class="muted small-note update-fallback-tip">提示：安卓覆盖安装后会自动清理旧版核心进程并静默重新探活账号与模型目录。</p>
       </div>
     </div>
   </dialog>

@@ -1,11 +1,11 @@
 # Robin（基于 Robin2API 的安卓端与跨平台 Gemini 多协议网关）
 
-`Robin` 基于开源项目 [`VVVVVVVILK/Robin2API`](https://github.com/VVVVVVVILK/Robin2API)（`v1.1.0`，MIT License）深度增强而来，核心使用 Go 1.24+ 纯标准库构建，现提供**跨平台命令行网关**与**原生 Android 客户端（`Robin`，包名 `com.robin.neko`）**，集成了内置 Gemini 对话、紫蓝白猫娘主题 Web 控制台、可自定义运行中本地网关地址、本地请求/响应独立日志与断线缓存重放等能力。
+`Robin` 基于开源项目 [`VVVVVVVILK/Robin2API`](https://github.com/VVVVVVVILK/Robin2API)（已同步至上游 `v1.2.0` + Token 用量统计，MIT License）深度增强而来，核心使用 Go 1.24+ 纯标准库构建，现提供**跨平台命令行网关**与**原生 Android 客户端（`Robin`，包名 `com.robin.neko`）**，集成了内置 Gemini 对话、紫蓝白猫娘主题 Web 控制台、思考档位全链路控制、Token 消耗统计看板、可自定义运行中本地网关地址、本地请求/响应独立日志与断线缓存重放等能力。
 
 > **⚠️ 重要合规提示**：本项目仅限个人学习与技术研究使用，严禁用于任何商业售卖、API 转售、有偿代搭、代充代刷、公开/收费共享池或任何违反上游平台服务条款与法律法规的用途。下载、编译或使用本项目即表示您已阅读并同意文末[免责声明](#免责声明)。
 
 - **上游原作者**：`VILK`（[Robin2API](https://github.com/VVVVVVVILK/Robin2API)）
-- **当前版本**：`v1.2.2`（Android `versionCode 7`，`arm64-v8a`）
+- **当前版本**：`v1.3.0`（Android `versionCode 8`，`arm64-v8a`）
 - **许可证**：[MIT License](LICENSE)（Copyright © 2026 VILK）
 - **技术栈**：Go 1.24+ 纯标准库（零第三方运行时依赖，不启用 CGO，`go:embed` 单文件内嵌控制台）+ 零 AndroidX 轻量原生 Android Shell（`minSdk 26` / `targetSdk 34`）
 
@@ -16,7 +16,10 @@
 - **轻量原生壳 + 前台保活服务**
   - 内嵌交叉编译 Go 核心（`librobin.so`），通过 `GatewayService` 前台保活运行，支持通知栏实时运行计时器（Chronometer）、`WakeLock` 唤醒锁、异常崩溃自动重启看门狗与一键复制 `/v1` 接口地址。
   - 原生五段式底部导航栏：**对话 / 概览 / 账号 / 模型 / 运维**，零外部 CDN 依赖。
-- **Android 运行环境兼容修复**
+- **思考档位全链路控制**：支持 `none / low / medium / high` 思考强度与四级优先级解析（`模型名@档位` 后缀 > 请求参数 > 控制台模型下拉配置 > 默认 `high`），`gemini-auto` 自动忽略；自定义别名支持指向 `target@档位`。
+- **Token 消耗统计与版本检查**：三协议与 MCP / 内置对话全链路采集请求数与输入/输出/缓存 Token（按日与模型聚合持久化 30 天，概览页纯原生 SVG 看板可视化并支持一键清空）；内置 GitHub Release 更新检查与覆盖升级静默重新探活。
+- **Android 覆盖升级与运行兼容**：
+  - 覆盖安装时自动清理残留 `librobin.so` 进程与旧 WebView 缓存、静默重探账号套餐与模型资格。
   - **TLS 证书自动导出**：启动时自动导出 Android 系统 `TrustManager` 受信任根证书为 PEM（`SSL_CERT_FILE` / `SSL_CERT_DIR`），解决移动端 OAuth / HTTPS 请求报 `x509: certificate signed by unknown authority` 的问题。
   - **系统时区同步**：编译内嵌 `time/tzdata` 并从 Android 注入 `TZ` / `ROBIN_TZ_NAME` / `ROBIN_TZ_OFFSET_SEC`，确保日志时间与网关启动时间准确显示本地时间。
   - **活动网络 DNS 注入**：自动读取 Android 当前活动网络 DNS 服务器并注入 `ROBIN_DNS_SERVERS`。
@@ -68,7 +71,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build-android.ps1
 1. 交叉编译 Go 核心为 `android/app/src/main/jniLibs/arm64-v8a/librobin.so`（启用 `-tags robin_android`）；
 2. 若本地不存在 `android/keystore/robin-release.jks`，则自动生成发布签名密钥库（可通过环境变量 `ROBIN_KS_PASS`、`ROBIN_KEY_ALIAS`、`ROBIN_KEY_PASS` 自定义）；
 3. 调用 Gradle 执行 `:app:assembleRelease`；
-4. 输出已签名安装包到 `dist/Robin-v1.2.2-arm64.apk` 与 `dist/Robin.apk`。
+4. 输出已签名安装包到 `dist/Robin-v1.3.0-arm64.apk` 与 `dist/Robin.apk`。
 
 ### 方式二：跨平台手动分步构建
 

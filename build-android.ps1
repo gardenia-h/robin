@@ -97,6 +97,6 @@ Write-Output '=== [4/4] Copying APK to dist\ ==='
 $distDir = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 $builtApk = Join-Path $root 'android\app\build\outputs\apk\release\app-release.apk'
-Copy-Item $builtApk (Join-Path $distDir 'Robin-v1.2.2-arm64.apk') -Force
+Copy-Item $builtApk (Join-Path $distDir 'Robin-v1.3.0-arm64.apk') -Force
 Copy-Item $builtApk (Join-Path $distDir 'Robin.apk') -Force
 Get-ChildItem $distDir | Select-Object Name, Length

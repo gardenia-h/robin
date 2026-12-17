@@ -25,16 +25,19 @@ const maxRawRequestBody = 32 * 1024 * 1024
 
 // ActiveModelDetail describes a model currently available given enabled accounts and rules.
 type ActiveModelDetail struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	ModeCategory     int    `json:"mode_category"`
-	ContextWindow    int    `json:"context_window"`
-	MaxTokens        int    `json:"max_tokens"`
-	Reasoning        bool   `json:"reasoning"`
-	TierRequirement  string `json:"tier_requirement"`
-	EligibleAccounts int    `json:"eligible_accounts"`
-	Disabled         bool   `json:"disabled"`
-	AliasOf          string `json:"alias_of,omitempty"`
+	ID                             string `json:"id"`
+	Name                           string `json:"name"`
+	ModeCategory                   int    `json:"mode_category"`
+	ContextWindow                  int    `json:"context_window"`
+	MaxTokens                      int    `json:"max_tokens"`
+	Reasoning                      bool   `json:"reasoning"`
+	TierRequirement                string `json:"tier_requirement"`
+	EligibleAccounts               int    `json:"eligible_accounts"`
+	Disabled                       bool   `json:"disabled"`
+	AliasOf                        string `json:"alias_of,omitempty"`
+	DefaultReasoningEffort         string `json:"default_reasoning_effort,omitempty"`
+	UpstreamDefaultReasoningEffort string `json:"upstream_default_reasoning_effort,omitempty"`
+	ConfiguredReasoningEffort      string `json:"configured_reasoning_effort,omitempty"`
 }
 
 func (s *Server) computeActiveModels(includeDisabled bool) []ActiveModelDetail {
@@ -61,22 +64,32 @@ func (s *Server) computeActiveModels(includeDisabled bool) []ActiveModelDetail {
 		reqTier := "全部订阅 (Free / Plus / Pro / Ultra)"
 		switch m.ID {
 		case "gemini-neon":
-			reqTier = "Plus / Pro / Ultra (Free 默认不路由)"
+			reqTier = "Pro / Ultra"
 		case "gemini-carbon":
-			reqTier = "Pro / Ultra 资格账号"
-		case "gemini-auto":
-			reqTier = "智能路由 / 兼容 Free"
+			reqTier = "仅 Ultra"
+		}
+		var defEffort, upEffort, cfgEffort string
+		if m.Reasoning {
+			upEffort = engine.DefaultUpstreamEffort
+			cfgEffort = strings.TrimSpace(cfg.ModelEfforts[m.ID])
+			defEffort = cfgEffort
+			if defEffort == "" {
+				defEffort = upEffort
+			}
 		}
 		d := ActiveModelDetail{
-			ID:               m.ID,
-			Name:             m.Name,
-			ModeCategory:     m.ModeCategory,
-			ContextWindow:    m.ContextWindow,
-			MaxTokens:        m.MaxTokens,
-			Reasoning:        m.Reasoning,
-			TierRequirement:  reqTier,
-			EligibleAccounts: elig,
-			Disabled:         isDisabled,
+			ID:                             m.ID,
+			Name:                           m.Name,
+			ModeCategory:                   m.ModeCategory,
+			ContextWindow:                  m.ContextWindow,
+			MaxTokens:                      m.MaxTokens,
+			Reasoning:                      m.Reasoning,
+			TierRequirement:                reqTier,
+			EligibleAccounts:               elig,
+			Disabled:                       isDisabled,
+			DefaultReasoningEffort:         defEffort,
+			UpstreamDefaultReasoningEffort: upEffort,
+			ConfiguredReasoningEffort:      cfgEffort,
 		}
 		if !isDisabled {
 			activeByID[m.ID] = d
@@ -86,57 +99,113 @@ func (s *Server) computeActiveModels(includeDisabled bool) []ActiveModelDetail {
 		}
 	}
 
-	// Include user-defined aliases pointing to active non-disabled models
+	// Include user-defined aliases pointing to active non-disabled models (supports target@effort)
 	for alias, target := range cfg.ModelAliases {
 		alias = strings.TrimSpace(alias)
 		target = strings.TrimSpace(target)
 		if alias == "" || target == "" || disabledSet[alias] {
 			continue
 		}
-		base, ok := activeByID[target]
+		targetBase, targetEffort := engine.SplitModelEffortSuffix(target)
+		base, ok := activeByID[targetBase]
 		if !ok {
 			continue
 		}
+		if !base.Reasoning && targetEffort != "" {
+			continue
+		}
+		defEffort := base.DefaultReasoningEffort
+		if targetEffort != "" {
+			defEffort = targetEffort
+		}
 		out = append(out, ActiveModelDetail{
-			ID:               alias,
-			Name:             alias + " → " + base.Name,
-			ModeCategory:     base.ModeCategory,
-			ContextWindow:    base.ContextWindow,
-			MaxTokens:        base.MaxTokens,
-			Reasoning:        base.Reasoning,
-			TierRequirement:  base.TierRequirement,
-			EligibleAccounts: base.EligibleAccounts,
-			AliasOf:          target,
+			ID:                             alias,
+			Name:                           alias + " → " + base.Name,
+			ModeCategory:                   base.ModeCategory,
+			ContextWindow:                  base.ContextWindow,
+			MaxTokens:                      base.MaxTokens,
+			Reasoning:                      base.Reasoning,
+			TierRequirement:                base.TierRequirement,
+			EligibleAccounts:               base.EligibleAccounts,
+			AliasOf:                        target,
+			DefaultReasoningEffort:         defEffort,
+			UpstreamDefaultReasoningEffort: base.UpstreamDefaultReasoningEffort,
 		})
 	}
 	return out
 }
 
-// resolveRequestedModel applies custom user aliases and disabled-model checks before canonical lookup.
-func (s *Server) resolveRequestedModel(raw string) (engine.ModelSpec, bool, bool) {
+func isModelDisabled(disabled []string, name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, dm := range disabled {
+		if strings.EqualFold(strings.TrimSpace(dm), name) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveRequestedModel applies custom user aliases, @<effort> / -<effort> suffix parsing,
+// gemini-auto suffix rejection, and disabled-model checks before canonical lookup.
+func (s *Server) resolveRequestedModel(raw string) (engine.ModelSpec, string, bool, bool) {
 	cfg := s.Engine.Store.Settings()
 	name := strings.TrimSpace(raw)
 	if name == "" {
 		name = "gemini-neon"
 	}
-	for _, dm := range cfg.DisabledModels {
-		if strings.EqualFold(strings.TrimSpace(dm), name) {
-			return engine.ModelSpec{}, false, true
-		}
+	if isModelDisabled(cfg.DisabledModels, name) {
+		return engine.ModelSpec{}, "", false, true
 	}
+
+	var clientEffort string
+	// 先尝试完整名命中别名（支持客户端自定义别名直配 target@effort）
 	if mapped, ok := cfg.ModelAliases[name]; ok && strings.TrimSpace(mapped) != "" {
 		name = strings.TrimSpace(mapped)
-	}
-	spec, valid := engine.CanonicalModel(name)
-	if !valid {
-		return engine.ModelSpec{}, false, false
-	}
-	for _, dm := range cfg.DisabledModels {
-		if strings.EqualFold(strings.TrimSpace(dm), spec.ID) {
-			return engine.ModelSpec{}, false, true
+		if isModelDisabled(cfg.DisabledModels, name) {
+			return engine.ModelSpec{}, "", false, true
+		}
+	} else {
+		base, eff := engine.SplitModelEffortSuffix(name)
+		if eff != "" {
+			clientEffort = eff
+			name = base
+			if isModelDisabled(cfg.DisabledModels, name) {
+				return engine.ModelSpec{}, "", false, true
+			}
+			if mapped, ok := cfg.ModelAliases[name]; ok && strings.TrimSpace(mapped) != "" {
+				name = strings.TrimSpace(mapped)
+				if isModelDisabled(cfg.DisabledModels, name) {
+					return engine.ModelSpec{}, "", false, true
+				}
+			}
 		}
 	}
-	return spec, true, false
+
+	targetBase, aliasEffort := engine.SplitModelEffortSuffix(name)
+	eff := clientEffort
+	if eff == "" {
+		eff = aliasEffort
+	}
+
+	spec, valid := engine.CanonicalModel(targetBase)
+	if !valid {
+		return engine.ModelSpec{}, "", false, false
+	}
+	// gemini-auto（Reasoning=false）不接受任何思考后缀
+	if !spec.Reasoning && eff != "" {
+		return engine.ModelSpec{}, "", false, false
+	}
+	if isModelDisabled(cfg.DisabledModels, spec.ID) {
+		return engine.ModelSpec{}, "", false, true
+	}
+	return spec, eff, true, false
+}
+
+func (s *Server) resolveEffectiveThinking(spec engine.ModelSpec, suffixEffort string, explicit *int, reqEffort string) (int, error) {
+	configured := s.Engine.Store.Settings().ModelEfforts[spec.ID]
+	return engine.ResolveEffectiveThinkingLevel(spec, suffixEffort, explicit, reqEffort, configured)
 }
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
@@ -152,28 +221,32 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().Unix()
 	active := s.computeActiveModels(false)
 	type modelObj struct {
-		ID            string `json:"id"`
-		Object        string `json:"object"`
-		Created       int64  `json:"created"`
-		OwnedBy       string `json:"owned_by"`
-		Name          string `json:"name"`
-		ContextWindow int    `json:"context_window"`
-		MaxTokens     int    `json:"max_tokens"`
-		Reasoning     bool   `json:"reasoning"`
-		AliasOf       string `json:"alias_of,omitempty"`
+		ID                             string `json:"id"`
+		Object                         string `json:"object"`
+		Created                        int64  `json:"created"`
+		OwnedBy                        string `json:"owned_by"`
+		Name                           string `json:"name"`
+		ContextWindow                  int    `json:"context_window"`
+		MaxTokens                      int    `json:"max_tokens"`
+		Reasoning                      bool   `json:"reasoning"`
+		AliasOf                        string `json:"alias_of,omitempty"`
+		DefaultReasoningEffort         string `json:"default_reasoning_effort,omitempty"`
+		UpstreamDefaultReasoningEffort string `json:"upstream_default_reasoning_effort,omitempty"`
 	}
 	data := make([]modelObj, 0, len(active))
 	for _, m := range active {
 		data = append(data, modelObj{
-			ID:            m.ID,
-			Object:        "model",
-			Created:       now,
-			OwnedBy:       "robin2api",
-			Name:          m.Name,
-			ContextWindow: m.ContextWindow,
-			MaxTokens:     m.MaxTokens,
-			Reasoning:     m.Reasoning,
-			AliasOf:       m.AliasOf,
+			ID:                             m.ID,
+			Object:                         "model",
+			Created:                        now,
+			OwnedBy:                        "robin2api",
+			Name:                           m.Name,
+			ContextWindow:                  m.ContextWindow,
+			MaxTokens:                      m.MaxTokens,
+			Reasoning:                      m.Reasoning,
+			AliasOf:                        m.AliasOf,
+			DefaultReasoningEffort:         m.DefaultReasoningEffort,
+			UpstreamDefaultReasoningEffort: m.UpstreamDefaultReasoningEffort,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -252,7 +325,7 @@ func (s *Server) serveChatCompletions(w http.ResponseWriter, r *http.Request, ow
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "ROBIN_PAYLOAD_NOT_JSON", "malformed JSON request")
 		return
 	}
-	spec, validModel, disabledModel := s.resolveRequestedModel(req.Model)
+	spec, suffixEffort, validModel, disabledModel := s.resolveRequestedModel(req.Model)
 	if disabledModel {
 		writeOpenAIError(w, http.StatusForbidden, "invalid_request_error", "ROBIN_MODEL_BLOCKED", "model is disabled in gateway rules: "+req.Model)
 		return
@@ -267,7 +340,7 @@ func (s *Server) serveChatCompletions(w http.ResponseWriter, r *http.Request, ow
 	}
 
 	effortStr := extractReasoningEffort(req.ReasoningEffort, req.Reasoning)
-	thinkLvl, err := engine.ResolveThinkingLevel(req.ThinkingLevel, effortStr)
+	thinkLvl, err := s.resolveEffectiveThinking(spec, suffixEffort, req.ThinkingLevel, effortStr)
 	if err != nil {
 		writeTurnError(w, err)
 		return
@@ -411,6 +484,11 @@ func (s *Server) serveChatCompletions(w http.ResponseWriter, r *http.Request, ow
 		}
 	}
 
+	if eligErr := s.Engine.CheckModelEligibility(spec.ID); eligErr != nil {
+		writeTurnError(w, eligErr)
+		return
+	}
+
 	turnCtx := r.Context()
 	var turnCancel context.CancelFunc
 	if ownerID != "console-chat" {
@@ -472,7 +550,12 @@ func (s *Server) serveChatCompletions(w http.ResponseWriter, r *http.Request, ow
 		if len(res.ToolCalls) > 0 {
 			msg["tool_calls"] = res.ToolCalls
 		}
-		s.logInfo("OpenAI", "chat non-stream ok model=%s dur=%dms finish=%s calls=%d keepalive=%v", res.Model, time.Since(reqStart).Milliseconds(), res.FinishReason, len(res.ToolCalls), kw.Committed())
+		usageProto := "openai"
+		if ownerID == "console-chat" {
+			usageProto = "chat"
+		}
+		s.recordTurnUsage(usageProto, res)
+		s.logInfo("OpenAI", "chat non-stream ok model=%s think=%d thoughts=%dB dur=%dms finish=%s calls=%d keepalive=%v", res.Model, res.EffectiveThinkingLevel, res.ThoughtBytes, time.Since(reqStart).Milliseconds(), res.FinishReason, len(res.ToolCalls), kw.Committed())
 		writeJSON(kw, http.StatusOK, map[string]any{
 			"id":      chatID,
 			"object":  "chat.completion",
@@ -614,6 +697,11 @@ func (s *Server) serveChatCompletions(w http.ResponseWriter, r *http.Request, ow
 			ClientDisconnected: disconnected,
 		})
 	}
+	usageProto := "openai"
+	if ownerID == "console-chat" {
+		usageProto = "chat"
+	}
+	s.recordTurnUsage(usageProto, res)
 	if clientWriteErr != nil {
 		s.logWarn("OpenAI", "client disconnected mid-stream model=%s saved_chars=%d (cached for replay)", res.Model, len(res.Text))
 		return
